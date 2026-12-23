@@ -53,29 +53,25 @@ belong to, which older versions could record.
 
 Tabs on a blocked website are sent to `blocked.html`, which returns to the page once it is unblocked.
 
-- Blocking is instant. Unblocking starts a wait (5 minutes by default), then has to be confirmed
-  within 10 minutes.
-- A longer wait applies at once. A shorter one applies after the current wait has passed.
-- A quick visit opens a blocked website for 2, 5 or 10 minutes without removing the block. It is limited
-  per website per day (3 by default). `visits` in the settings holds the count and the end time, and an
+- Blocking is instant. Unblocking starts a wait, then has to be confirmed within 10 minutes.
+- A quick visit opens a blocked website for 2, 5 or 10 minutes without removing the block. Each
+  website gets 3 a day. `visits` in the settings holds the count and the end time, and an
   alarm closes the website on time.
-- The difficulty decides what `blocked.html` asks for before a visit (`visitSteps` in `core.js`). The
-  wait only runs while the tab is in front. The reason isn't stored.
+- The difficulty (`LEVELS` in `core.js`) is one choice that decides both. The wait before a visit only runs while the tab is in front. The reason isn't stored.
 
-  | Difficulty | Asks for | Wait |
-  |---|---|---|
-  | Easy | nothing | 10 seconds |
-  | Medium (default) | a reason | 30 seconds times the number of the visit |
-  | Hard | a reason and typing out random letters | 60 seconds times the number of the visit |
-  | Strict | no visits | |
+  | Difficulty | A visit asks for | Then waits | Unblocking takes |
+  |---|---|---|---|
+  | Easy | nothing | 10 seconds | 1 minute |
+  | Medium (default) | a reason | 30 seconds times the number of the visit | 5 minutes |
+  | Hard | a reason and typing out random letters | 60 seconds times the number of the visit | 1 hour |
+  | Strict | no visits | | 24 hours |
 
+- 1.1.0 had a setting for the unblock wait. Until a difficulty is picked, `settleSettings` uses the easiest
+  one that waits at least as long.
 - Stricter visit rules apply at once. Looser ones apply after the current unblock wait has passed.
 - A daily limit closes a website for the rest of the day once today's time, on all devices, reaches it.
   The time is counted first and limits are checked right after, and an alarm wakes the worker at the
   moment the limit is due. Lowering a limit applies at once, raising or removing it waits.
-- A schedule closes its websites between two times on the chosen days. One that ends at or before its
-  start time runs into the next day. Adding one or blocking more applies at once. Removing one or
-  blocking less waits.
 - Trying to open a closed website adds to today's count in `screentime_attempts`. Tabs that were already
   open when a block began don't count.
 - A lock refuses every unblock and quick visit until it ends, and ends visits already running. It can

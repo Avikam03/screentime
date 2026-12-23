@@ -11,34 +11,31 @@ const DAY_SECONDS = 24 * 60 * 60;
 const DAY_PREFIX = 'day_';
 const REMOTE_PREFIX = 'remote_';
 
-// How hard it is to open a blocked site for a few minutes. `steps` is what the
-// blocked page asks for, `wait` is in seconds. Higher is harder.
+// How hard it is to get into a blocked site. `steps` is what the blocked page asks
+// for before a quick visit and `wait` is in seconds. `unblockMin` is how long it
+// takes to remove a block, or to loosen any other rule. Higher is harder.
 export const EASY = 1;
 export const MEDIUM = 2;
 export const HARD = 3;
 export const STRICT = 4;
-const VISIT_LEVELS = {
-  [EASY]: { steps: ['wait'], wait: 10, grows: false },
-  [MEDIUM]: { steps: ['reason', 'wait'], wait: 30, grows: true },
-  [HARD]: { steps: ['reason', 'copy', 'wait'], wait: 60, grows: true },
-  [STRICT]: null, // no visits
+const LEVELS = {
+  [EASY]: { steps: ['wait'], wait: 10, grows: false, unblockMin: 1 },
+  [MEDIUM]: { steps: ['reason', 'wait'], wait: 30, grows: true, unblockMin: 5 },
+  [HARD]: { steps: ['reason', 'copy', 'wait'], wait: 60, grows: true, unblockMin: 60 },
+  [STRICT]: { steps: [], unblockMin: 24 * 60 }, // no visits
 };
+export const VISITS_PER_DAY = 3; // per site
 
 export const DEFAULT_SETTINGS = {
   trackMode: 'all', // 'all' = everything except `ignored`, 'only' = just `only`
   ignored: [],
   only: [],
   reminderMin: 0,
-  unblockDelayMin: 5,
-  pendingDelay: null, // { value, at } while a shorter delay waits to apply
   lockUntil: 0,
-  schedules: {}, // id -> { hosts, days: [0-6], start, end }, times in minutes after midnight
-  pendingSchedules: {}, // id -> { value, at } while a looser schedule waits, value null = removed
   pending: {}, // host -> timestamp when the unblock can be confirmed
   difficulty: MEDIUM,
   visitMin: 5, // how long a quick visit opens a blocked site
-  visitsPerDay: 3, // per site
-  pendingVisitRules: {}, // difficulty/visitMin/visitsPerDay -> { value, at } while a looser rule waits
+  pendingVisitRules: {}, // difficulty/visitMin -> { value, at } while a looser rule waits
   visits: {}, // host -> { date, used, until }
   limits: {}, // host -> minutes a day
   pendingLimits: {}, // host -> { value, at } while a looser limit waits, value 0 = none
@@ -328,12 +325,16 @@ export function cleanBlocked(raw) {
   return blocked;
 }
 
+/** 1.1.0 had a setting for the unblock wait. Never picks a level with a shorter one. */
+function levelForWait(minutes) {
+  return [EASY, MEDIUM, HARD].find((level) => LEVELS[level].unblockMin >= minutes) ?? STRICT;
+}
+
 /** Fills defaults, applies changes that are due, drops stale requests and visits. */
 export function settleSettings(raw, now) {
   const settings = { ...DEFAULT_SETTINGS, ...(isObject(raw) ? raw : {}) };
-  if (settings.pendingDelay && settings.pendingDelay.at <= now) {
-    settings.unblockDelayMin = settings.pendingDelay.value;
-    settings.pendingDelay = null;
+  if (raw?.unblockDelayMin !== undefined && raw.difficulty === undefined) {
+    settings.difficulty = levelForWait(raw.unblockDelayMin);
   }
   settings.pending = Object.fromEntries(
     Object.entries(settings.pending || {}).filter(([, at]) => now < at + UNBLOCK_WINDOW_MS));
@@ -351,14 +352,6 @@ export function settleSettings(raw, now) {
     else delete settings.limits[host];
     delete settings.pendingLimits[host];
   }
-  settings.schedules = { ...settings.schedules };
-  settings.pendingSchedules = { ...settings.pendingSchedules };
-  for (const [id, { value, at }] of Object.entries(settings.pendingSchedules)) {
-    if (at > now) continue;
-    if (value) settings.schedules[id] = value;
-    else delete settings.schedules[id];
-    delete settings.pendingSchedules[id];
-  }
   const today = dateKey(now);
   settings.visits = Object.fromEntries(
     Object.entries(settings.visits || {}).filter(([, v]) => v.date === today || v.until > now));
@@ -366,7 +359,10 @@ export function settleSettings(raw, now) {
 }
 
 export const hasRules = ({ blocked, settings }) =>
-  [blocked, settings.limits, settings.schedules].some((rules) => Object.keys(rules).length > 0);
+  [blocked, settings.limits].some((rules) => Object.keys(rules).length > 0);
+
+/** How long it takes to remove a block or loosen a rule. */
+export const unblockWaitMs = (settings) => LEVELS[settings.difficulty].unblockMin * 60 * 1000;
 
 export const isLocked = (settings, now) => settings.lockUntil > now;
 
@@ -403,16 +399,16 @@ export function visitsLeft(settings, host, now) {
   if (settings.difficulty === STRICT) return 0;
   const visit = settings.visits[host];
   const used = visit?.date === dateKey(now) ? visit.used : 0;
-  return Math.max(0, settings.visitsPerDay - used);
+  return Math.max(0, VISITS_PER_DAY - used);
 }
 
 /** What the blocked page asks for before a visit, in order. */
-export const visitSteps = (settings) => VISIT_LEVELS[settings.difficulty]?.steps ?? [];
+export const visitSteps = (settings) => LEVELS[settings.difficulty].steps;
 
 /** Seconds to sit through before a visit. Unless it's easy, every visit that day takes longer. */
 export function visitWait(settings, host, now) {
-  const { wait, grows } = VISIT_LEVELS[settings.difficulty];
-  return grows ? wait * (settings.visitsPerDay - visitsLeft(settings, host, now) + 1) : wait;
+  const { wait, grows } = LEVELS[settings.difficulty];
+  return grows ? wait * (VISITS_PER_DAY - visitsLeft(settings, host, now) + 1) : wait;
 }
 
 export const isVisiting = (settings, host, now) => (settings.visits[host]?.until || 0) > now;
@@ -425,12 +421,11 @@ export function secondsLeft({ settings, spent }, host) {
 // Half a second of slack, so an alarm set for the exact moment isn't too early.
 export const isLimitReached = (guard, host) => secondsLeft(guard, host) < 0.5;
 
-/** What keeps the site closed right now: 'block', 'schedule', 'limit', or null if it's open. */
+/** What keeps the site closed right now: 'block', 'limit', or null if it's open. */
 export function closedBy(guard, host, now) {
   const { blocked, settings } = guard;
   if (isVisiting(settings, host, now)) return null;
   if (blocked[host]) return 'block';
-  if (scheduledUntil(settings, host, now)) return 'schedule';
   return isLimitReached(guard, host) ? 'limit' : null;
 }
 
@@ -445,7 +440,7 @@ export function startVisit(guard, host, now) {
   if (left <= 0) throw new Error('No quick visits left today.');
   const visit = {
     date: dateKey(now),
-    used: settings.visitsPerDay - left + 1,
+    used: VISITS_PER_DAY - left + 1,
     until: now + settings.visitMin * 60 * 1000,
   };
   return { ...guard, settings: { ...settings, visits: { ...settings.visits, [host]: visit } } };
@@ -465,11 +460,11 @@ export function setVisitRule(guard, rule, value, now) {
   const pendingVisitRules = { ...settings.pendingVisitRules };
   delete pendingVisitRules[rule];
   const isStricter = rule === 'difficulty' ? value >= settings[rule] : value <= settings[rule];
-  if (isStricter || settings.unblockDelayMin <= 0 || !hasRules(guard)) {
+  if (isStricter || !hasRules(guard)) {
     return { ...guard, settings: { ...settings, [rule]: value, pendingVisitRules } };
   }
   refuseWhileLocked(settings, now);
-  pendingVisitRules[rule] = { value, at: now + settings.unblockDelayMin * 60 * 1000 };
+  pendingVisitRules[rule] = { value, at: now + unblockWaitMs(settings) };
   return { ...guard, settings: { ...settings, pendingVisitRules } };
 }
 
@@ -479,13 +474,13 @@ export function setLimit(guard, host, minutes, now) {
   const current = settings.limits[host] || Infinity;
   const pendingLimits = { ...settings.pendingLimits };
   delete pendingLimits[host];
-  if ((minutes || Infinity) <= current || settings.unblockDelayMin <= 0) {
+  if ((minutes || Infinity) <= current) {
     const limits = { ...settings.limits, [host]: minutes };
     if (!minutes) delete limits[host];
     return { ...guard, settings: { ...settings, limits, pendingLimits } };
   }
   refuseWhileLocked(settings, now);
-  pendingLimits[host] = { value: minutes, at: now + settings.unblockDelayMin * 60 * 1000 };
+  pendingLimits[host] = { value: minutes, at: now + unblockWaitMs(settings) };
   return { ...guard, settings: { ...settings, pendingLimits } };
 }
 
@@ -493,9 +488,8 @@ export function requestUnblock(guard, host, now) {
   const { settings, blocked } = guard;
   if (!blocked[host]) return guard;
   refuseWhileLocked(settings, now);
-  if (settings.unblockDelayMin <= 0) return removeBlock(guard, host);
   if (settings.pending[host]) return guard;
-  const readyAt = now + settings.unblockDelayMin * 60 * 1000;
+  const readyAt = now + unblockWaitMs(settings);
   return { ...guard, settings: { ...settings, pending: { ...settings.pending, [host]: readyAt } } };
 }
 
@@ -510,18 +504,6 @@ export function confirmUnblock(guard, host, now) {
   return removeBlock(guard, host);
 }
 
-/** Longer waits apply at once. Shorter ones have to sit out the current wait. */
-export function setUnblockDelay(guard, minutes, now) {
-  const { settings } = guard;
-  const current = settings.unblockDelayMin;
-  if (minutes >= current || !hasRules(guard)) {
-    return { ...guard, settings: { ...settings, unblockDelayMin: minutes, pendingDelay: null } };
-  }
-  refuseWhileLocked(settings, now);
-  const pendingDelay = { value: minutes, at: now + current * 60 * 1000 };
-  return { ...guard, settings: { ...settings, pendingDelay } };
-}
-
 /** A lock can be extended but never shortened. It voids anything pending and ends visits. */
 export function lockBlocks(guard, until, now) {
   const { settings } = guard;
@@ -531,8 +513,7 @@ export function lockBlocks(guard, until, now) {
   return {
     ...guard,
     settings: {
-      ...settings, lockUntil, visits, pending: {}, pendingDelay: null, pendingVisitRules: {}, pendingLimits: {},
-      pendingSchedules: {},
+      ...settings, lockUntil, visits, pending: {}, pendingVisitRules: {}, pendingLimits: {},
     },
   };
 }
@@ -546,78 +527,4 @@ export function siteAverage(history, host, now) {
     history[dateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - i - 1).getTime())])
     .filter((day) => day && Object.keys(day).length > 0);
   return days.length ? days.reduce((sum, day) => sum + (day[host] || 0), 0) / days.length : 0;
-}
-
-// ---------- Schedules ----------
-// A schedule belongs to the day it starts on. If it ends at or before its start
-// time, it runs into the next day.
-
-const DAY_MINUTES = 24 * 60;
-const WEEK_MINUTES = 7 * DAY_MINUTES;
-
-/** When the schedule's run that starts `offset` days from today begins and ends, or null. */
-function scheduleRun({ days, start, end }, offset, now) {
-  const today = new Date(now);
-  const at = (day, minutes) =>
-    new Date(today.getFullYear(), today.getMonth(), today.getDate() + day, 0, minutes).getTime();
-  if (!days.includes(new Date(at(offset, 0)).getDay())) return null;
-  return { from: at(offset, start), to: at(end > start ? offset : offset + 1, end) };
-}
-
-/** When schedules next leave the site open: 0 if none is running, Infinity if they never do. */
-export function scheduledUntil(settings, host, now) {
-  const schedules = Object.values(settings.schedules).filter(({ hosts }) => hosts.includes(host));
-  let until = 0;
-  // One run can lead straight into the next. They repeat every week.
-  for (let time = now; time < now + 8 * DAY_SECONDS * 1000; time = until) {
-    const runs = schedules.flatMap((schedule) => [-1, 0].map((offset) => scheduleRun(schedule, offset, time)));
-    const ends = runs.filter((run) => run && run.from <= time && time < run.to).map(({ to }) => to);
-    if (ends.length === 0) return until;
-    until = Math.max(...ends);
-  }
-  return Infinity;
-}
-
-/** A clock time, with the weekday if it's a day or more away. */
-export function formatUntil(time, now) {
-  const weekday = time - now >= DAY_SECONDS * 1000 ? { weekday: 'long' } : {};
-  return new Date(time).toLocaleTimeString([], { ...weekday, hour: 'numeric', minute: '2-digit' });
-}
-
-/** When the next schedule starts, looking as far as the end of tomorrow. */
-export function nextScheduleStart(settings, now) {
-  const runs = Object.values(settings.schedules)
-    .flatMap((schedule) => [0, 1].map((offset) => scheduleRun(schedule, offset, now)));
-  return Math.min(Infinity, ...runs.filter((run) => run && run.from > now).map(({ from }) => from));
-}
-
-/** Whether `next` blocks at least everything that `current` does. */
-function coversSchedule(next, current) {
-  const minutesOfWeek = ({ days, start, end }) => {
-    const minutes = new Set();
-    const length = end > start ? end - start : end + DAY_MINUTES - start;
-    for (const day of days) {
-      for (let i = 0; i < length; i++) minutes.add((day * DAY_MINUTES + start + i) % WEEK_MINUTES);
-    }
-    return minutes;
-  };
-  const covered = minutesOfWeek(next);
-  return current.hosts.every((host) => next.hosts.includes(host))
-    && [...minutesOfWeek(current)].every((minute) => covered.has(minute));
-}
-
-/** Adds, changes or (with null) removes a schedule. Only blocking less has to wait. */
-export function setSchedule(guard, id, schedule, now) {
-  const { settings } = guard;
-  const current = settings.schedules[id];
-  const pendingSchedules = { ...settings.pendingSchedules };
-  delete pendingSchedules[id];
-  if (!current || (schedule && coversSchedule(schedule, current)) || settings.unblockDelayMin <= 0) {
-    const schedules = { ...settings.schedules, [id]: schedule };
-    if (!schedule) delete schedules[id];
-    return { ...guard, settings: { ...settings, schedules, pendingSchedules } };
-  }
-  refuseWhileLocked(settings, now);
-  pendingSchedules[id] = { value: schedule, at: now + settings.unblockDelayMin * 60 * 1000 };
-  return { ...guard, settings: { ...settings, pendingSchedules } };
 }

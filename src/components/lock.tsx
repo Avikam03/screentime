@@ -18,7 +18,7 @@ export function LockPicker({ now, onLock, onClose }: {
     ["Today", new Date(now).setHours(24, 0, 0, 0)],
   ];
   return (
-    <section aria-label="Lock blocks" className="mb-5 rounded-xl border border-line p-4">
+    <section aria-label="Lock blocks" className="mb-4 rounded-2xl bg-card p-4">
       <h2 className="text-sm font-semibold text-ink">
         {until === null ? "Lock your blocks" : `Lock until ${formatClock(until)}?`}
       </h2>
@@ -46,11 +46,11 @@ export function LockPicker({ now, onLock, onClose }: {
 
 export function LockCountdown({ until, now }: { until: number; now: number }) {
   return (
-    <section aria-label="Blocks are locked" className="mb-6 rounded-xl bg-control py-5 text-center">
-      <p role="timer" className="text-[44px] font-semibold leading-none tracking-tight tabular-nums text-ink">
+    <section aria-label="Blocks are locked" className="mb-4 rounded-2xl bg-accent py-5 text-center text-white">
+      <p role="timer" className="text-[44px] font-semibold leading-none tracking-tight tabular-nums">
         {formatCountdown(until - now)}
       </p>
-      <p className="mt-2 text-[13px] text-muted">Blocks are locked until {formatClock(until)}</p>
+      <p className="mt-2 text-[13px]">Blocks are locked until {formatClock(until)}</p>
     </section>
   );
 }

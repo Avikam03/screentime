@@ -1,6 +1,6 @@
 import {
-  buildHistory, closedBy, dateKey, formatCountdown, formatDuration, formatLimit, formatUntil, hostFromUrl, isLocked,
-  scheduledUntil, STRICT, visitsLeft, visitSteps, visitWait,
+  buildHistory, closedBy, dateKey, formatCountdown, formatDuration, formatLimit, hostFromUrl, isLocked, STRICT,
+  unblockWaitMs, visitsLeft, visitSteps, visitWait,
 } from './core.js';
 import { findIcon } from './icon.js';
 
@@ -86,9 +86,7 @@ function render() {
     ? 'None left today'
     : `${settings.visitMin} minutes, ${left} left today`;
   $('request').hidden = !canRemove;
-  $('request-note').textContent = settings.unblockDelayMin > 0
-    ? `Takes ${formatLimit(settings.unblockDelayMin)}, then you confirm`
-    : 'Right away';
+  $('request-note').textContent = `Takes ${formatLimit(unblockWaitMs(settings) / 60000)}, then you confirm`;
 
   $('reason-label').textContent = `What do you need on ${host}?`;
   $('continue').disabled = $('reason').value.trim().length < MIN_REASON;
@@ -104,12 +102,11 @@ function render() {
 
 function statusText({ now, reason, locked, readyAt }) {
   const { settings } = guard;
-  if (reason === 'schedule') {
-    const until = scheduledUntil(settings, host, now);
-    return until === Infinity ? 'Your schedule never opens it.' : `Blocked until ${formatUntil(until, now)}.`;
-  }
   if (reason === 'limit') return `Your limit is ${formatLimit(settings.limits[host])} a day.`;
-  if (locked) return `Blocks are locked until ${formatUntil(settings.lockUntil, now)}.`;
+  if (locked) {
+    const until = new Date(settings.lockUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return `Blocks are locked until ${until}.`;
+  }
   if (readyAt) {
     return now < readyAt ? `You can unblock it in ${formatCountdown(readyAt - now)}.` : 'Still want to unblock it?';
   }

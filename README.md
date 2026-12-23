@@ -10,7 +10,6 @@ Features:
 - Open a blocked website for a few minutes, a few times a day
 - Choose how hard that is, from Easy to Strict
 - Set a daily limit for a website
-- Block websites on a schedule
 - See how often you try to open a blocked website
 - Lock your blocks for a few hours
 - Get reminded to take a break

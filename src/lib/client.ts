@@ -5,24 +5,17 @@ export { formatCountdown, formatDuration, formatLimit } from "../../public/core.
 export type Day = Record<string, number>;
 export type History = Record<string, Day>;
 
-export type VisitRule = "difficulty" | "visitMin" | "visitsPerDay";
-
-export type Schedule = { hosts: string[]; days: number[]; start: number; end: number };
+export type VisitRule = "difficulty" | "visitMin";
 
 export type Settings = {
   trackMode: "all" | "only";
   ignored: string[];
   only: string[];
   reminderMin: number;
-  unblockDelayMin: number;
-  pendingDelay: { value: number; at: number } | null;
   lockUntil: number;
-  schedules: Record<string, Schedule>;
-  pendingSchedules: Record<string, { value: Schedule | null; at: number }>;
   pending: Record<string, number>;
   difficulty: number;
   visitMin: number;
-  visitsPerDay: number;
   pendingVisitRules: Partial<Record<VisitRule, { value: number; at: number }>>;
   limits: Record<string, number>;
   pendingLimits: Record<string, { value: number; at: number }>;
@@ -36,11 +29,9 @@ export type Guard = { blocked: Record<string, boolean>; settings: Settings; atte
 export type Message =
   | { type: "getState" }
   | { type: "block" | "requestUnblock" | "cancelUnblock" | "confirmUnblock" | "endVisit"; host: string }
-  | { type: "setDelay"; minutes: number }
   | { type: "setLimit"; host: string; minutes: number }
   | { type: "setVisitRule"; rule: VisitRule; value: number }
   | { type: "lock"; until: number }
-  | { type: "setSchedule"; id: string; schedule: Schedule | null }
   | { type: "updateSettings"; changes: Partial<Settings> };
 
 async function request(message: object) {

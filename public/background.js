@@ -23,13 +23,10 @@ import {
   isVisiting,
   mergeBackup,
   migrateLegacyWeek,
-  nextScheduleStart,
   remoteStorageKey,
   requestUnblock,
   secondsLeft,
   setLimit,
-  setSchedule,
-  setUnblockDelay,
   setVisitRule,
   settleSettings,
   splitByDay,
@@ -274,8 +271,6 @@ async function countAttempts(hosts, now) {
 async function scheduleDeadline(guard, host, now) {
   const { visits, lockUntil } = guard.settings;
   const ends = [...Object.values(visits).map(({ until }) => until), lockUntil].filter((until) => until > now);
-  const nextStart = nextScheduleStart(guard.settings, now);
-  if (nextStart < Infinity) ends.push(nextStart);
   const left = host ? secondsLeft(guard, host) : Infinity;
   if (left > 0 && left < Infinity) ends.push(now + left * 1000);
   const when = ends.length ? Math.min(...ends) : null;
@@ -361,21 +356,7 @@ async function pruneStaleDevices() {
 // ---------- Messages from the popup and blocked page ----------
 
 const PLAIN_SETTINGS = ['trackMode', 'ignored', 'only', 'reminderMin', 'pausedUntil'];
-const VISIT_RULES = ['difficulty', 'visitMin', 'visitsPerDay'];
-
-const isTime = (minutes) => Number.isInteger(minutes) && minutes >= 0 && minutes < 24 * 60;
-
-function cleanHosts(hosts) {
-  return [...new Set(hosts.map((host) => hostFromUrl(`http://${host}`)).filter(Boolean))];
-}
-
-function cleanSchedule({ hosts, days, start, end }) {
-  const schedule = { hosts: cleanHosts(hosts), days: days.filter((day) => day >= 0 && day <= 6), start, end };
-  if (schedule.hosts.length === 0) throw new Error('Add at least one website.');
-  if (schedule.days.length === 0) throw new Error('Pick at least one day.');
-  if (!isTime(start) || !isTime(end)) throw new Error('Pick a start and end time.');
-  return schedule;
-}
+const VISIT_RULES = ['difficulty', 'visitMin'];
 
 const actions = {
   getState: (guard) => guard,
@@ -398,10 +379,7 @@ const actions = {
     if (!clean) throw new Error("That doesn't look like a website.");
     return setLimit(guard, clean, minutes, now);
   },
-  setDelay: (guard, { minutes }, now) => setUnblockDelay(guard, minutes, now),
   lock: (guard, { until }, now) => lockBlocks(guard, until, now),
-  setSchedule: (guard, { id, schedule }, now) =>
-    setSchedule(guard, id, schedule && cleanSchedule(schedule), now),
   updateSettings: (guard, { changes }) => ({
     ...guard,
     settings: {

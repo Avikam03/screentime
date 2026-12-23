@@ -8,7 +8,7 @@ type Props = {
   onSelect: (date: string) => void;
 };
 
-const HEIGHT = 96;
+const HEIGHT = 104;
 
 /** A round top value so the axis reads 30m, 2h, 6h rather than 5.6h. */
 function niceMax(seconds: number) {
@@ -52,7 +52,7 @@ export default function UsageGraph({ dates, totals, today, selected, onSelect }:
             >
               <div className="flex items-end justify-center" style={{ height: HEIGHT }}>
                 <div
-                  className={`w-full max-w-[34px] rounded-t transition-colors ${
+                  className={`w-full max-w-[34px] rounded-t-md transition-colors ${
                     active ? "bg-accent" : "bg-bar group-hover:bg-bar-hover"
                   }`}
                   style={{ height: totals[i] > 0 ? Math.max(2, (totals[i] / max) * HEIGHT) : 0 }}
