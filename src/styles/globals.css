@@ -2,16 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --foreground-rgb: 0, 0, 0;
-  --background-start-rgb: 214, 219, 220;
-  --background-end-rgb: 255, 255, 255;
+/* Chrome popups can be at most 800x600. */
+.app {
+  width: 400px;
+  min-height: 600px;
+  margin: 0 auto;
 }
 
-body {
-  color: rgb(var(--foreground-rgb));
-
-  /* The max dimensions allowed via Chromium browsers and Firefox is 800x600 pixels. */
-  width: 500px;
-  min-height: 600px;
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }

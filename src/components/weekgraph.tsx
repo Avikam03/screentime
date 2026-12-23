@@ -1,146 +1,73 @@
-import React, { useEffect, useRef, useState } from "react";
-import * as d3 from "d3";
+import { formatDate, formatDuration } from "../lib/client";
 
-interface WeekGraphProps {
-  data: number[]; // Array of seconds
-  onBarClick: (index: number) => void; // Callback function for bar click
-  selectedBarIndex: number; // Index of the initially selected bar
-}
-
-const WeekGraph: React.FC<WeekGraphProps> = ({
-  data,
-  onBarClick,
-  selectedBarIndex,
-}) => {
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const [selectedBar, setSelectedBar] = useState(selectedBarIndex);
-
-  const width = 500;
-  const height = width / 3;
-  const margin = { top: 20, right: 60, bottom: 20, left: 15 };
-  const chartWidth = width - margin.left - margin.right;
-  const chartHeight = height - margin.top - margin.bottom;
-
-  useEffect(() => {
-    var curDate = new Date();
-    setSelectedBar(curDate.getDay());
-  }, []);
-
-  useEffect(() => {
-    if (data.length === 0) return;
-
-    const svg = d3.select(svgRef.current);
-    svg.attr("viewBox", `0 0 ${width} ${height}`);
-
-    const xScale = d3
-      .scaleBand()
-      .domain(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"])
-      .range([margin.left, width - margin.right])
-      .paddingInner(0.3)
-      .paddingOuter(0.2);
-
-    const yMax = Math.max(...data); // Maximum value in seconds
-
-    const yScale = d3
-      .scaleLinear()
-      .domain([0, yMax])
-      .range([chartHeight, margin.top]);
-
-    const xAxis = d3.axisBottom(xScale)
-      .tickSize(5)  // Show tick lines with 5px length
-      .tickPadding(8);  // Keep padding between text and ticks
-
-    const yAxis = d3
-      .axisRight(yScale)
-      .ticks(2)
-      .tickSize(5)  // Show tick lines with 5px length
-      .tickFormat((d) => {
-        if (yMax < 60) {
-          return `${d}s`;
-        } else if (yMax < 3600) {
-          return `${Math.round((Number(d) / 60) * 10) / 10}m`;
-        } else {
-          return `${Math.round((Number(d) / 3600) * 10) / 10}h`;
-        }
-      });
-
-    svg
-      .select<SVGGElement>(".x-axis")
-      .attr("transform", `translate(0, ${chartHeight})`)
-      .call(xAxis)
-      .attr("color", "currentColor")
-      .call(g => {
-        // Style the domain (main axis line)
-        g.select(".domain")
-          .attr("stroke", "currentColor")
-          .attr("stroke-width", 1);
-        
-        // Style the tick lines
-        g.selectAll(".tick line")
-          .attr("stroke", "currentColor")
-          .attr("stroke-width", 1);
-        
-        // Style the tick text
-        g.selectAll(".tick text")
-          .attr("fill", "currentColor");
-      });
-
-    svg
-      .select<SVGGElement>(".y-axis")
-      .attr("transform", `translate(${width - margin.right}, 0)`)
-      .call(yAxis)
-      .attr("color", "currentColor")
-      .call(g => {
-        // Style the domain (main axis line)
-        g.select(".domain")
-          .attr("stroke", "currentColor")
-          .attr("stroke-width", 1);
-        
-        // Style the tick lines
-        g.selectAll(".tick line")
-          .attr("stroke", "currentColor")
-          .attr("stroke-width", 1);
-        
-        // Style the tick text
-        g.selectAll(".tick text")
-          .attr("fill", "currentColor");
-      });
-
-    svg
-      .selectAll(".bar")
-      .data(data)
-      .join("rect")
-      .attr("class", "bar")
-      .attr(
-        "x",
-        (d, i) => xScale(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"][i]) || 0
-      )
-      .attr("y", (d) => yScale(d))
-      .attr("width", xScale.bandwidth())
-      .attr("height", (d) => chartHeight - yScale(d))
-      .attr("fill", (d, i) => (i === selectedBar ? "#3b82f7" : "#565657"))
-      .attr("rx", 4) // Rounded corner radius for x-axis
-      .attr("ry", 4) // Rounded corner radius for y-axis
-      .on("click", (event, d) => {
-        var clickedBar = d3.select(event.currentTarget);
-        var bars = svg.selectAll("rect").nodes();
-        var i = bars.indexOf(clickedBar.node());
-        setSelectedBar(i);
-        onBarClick(i);
-      });
-  }, [data, onBarClick, selectedBar]);
-
-  return (
-    <svg 
-      ref={svgRef} 
-      width={width} 
-      height={height}
-      className="text-black dark:text-white" // Add this class for dark mode support
-    >
-      <g className="x-axis" />
-      <g className="y-axis" />
-    </svg>
-  );
+type Props = {
+  dates: string[];
+  totals: number[];
+  today: string;
+  selected: string | null; // null while the whole week is shown
+  onSelect: (date: string) => void;
 };
 
-export default WeekGraph;
+const HEIGHT = 96;
+
+/** A round top value so the axis reads 30m, 2h, 6h rather than 5.6h. */
+function niceMax(seconds: number) {
+  const steps = [10, 20, 30, 60, 120, 240, 360, 480, 720, 960, 1440].map((m) => m * 60);
+  return steps.find((step) => step >= seconds) ?? Math.ceil(seconds / 3600) * 3600;
+}
+
+export default function WeekGraph({ dates, totals, today, selected, onSelect }: Props) {
+  const max = niceMax(Math.max(...totals));
+  const axis = (seconds: number) =>
+    seconds % 3600 === 0 ? `${seconds / 3600}h` : `${seconds / 60}m`;
+
+  return (
+    <div className="relative pr-9">
+      {[1, 0.5, 0].map((part) => (
+        <div
+          key={part}
+          className="absolute left-0 right-0 flex items-center"
+          style={{ top: HEIGHT * (1 - part), transform: "translateY(-50%)" }}
+        >
+          <div className="h-px flex-1 bg-line" />
+          <span className="w-9 pl-2 text-[11px] leading-none text-muted">
+            {part === 0 ? "0" : axis(max * part)}
+          </span>
+        </div>
+      ))}
+      <div className="relative flex gap-2 px-1">
+        {dates.map((date, i) => {
+          const future = date > today;
+          const active = selected === null || selected === date;
+          return (
+            <button
+              key={date}
+              disabled={future}
+              onClick={() => onSelect(date)}
+              aria-pressed={selected === date}
+              aria-label={`${formatDate(date, { weekday: "long", month: "long", day: "numeric" })}: ${formatDuration(totals[i])}`}
+              title={future ? undefined : formatDuration(totals[i])}
+              className="group flex-1 rounded-md disabled:cursor-default"
+            >
+              <div className="flex items-end justify-center" style={{ height: HEIGHT }}>
+                <div
+                  className={`w-full max-w-[34px] rounded-t transition-colors ${
+                    active ? "bg-accent" : "bg-bar group-hover:bg-bar-hover"
+                  }`}
+                  style={{ height: totals[i] > 0 ? Math.max(2, (totals[i] / max) * HEIGHT) : 0 }}
+                />
+              </div>
+              <div
+                className={`pt-1.5 text-[11px] ${
+                  selected === date ? "font-semibold text-ink" : "text-muted"
+                } ${future ? "opacity-40" : ""}`}
+              >
+                {formatDate(date, { weekday: "short" })}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

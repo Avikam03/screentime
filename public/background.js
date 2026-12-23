@@ -1,593 +1,375 @@
-const DEBUG = true;
-const CHROME_URLS = [
-  "chrome://about",
-  "chrome://accessibility",
-  "chrome://app-service-internals",
-  "chrome://app-settings",
-  "chrome://apps",
-  "chrome://attribution-internals",
-  "chrome://autofill-internals",
-  "chrome://blob-internals",
-  "chrome://bluetooth-internals",
-  "chrome://bookmarks",
-  "chrome://chrome-urls",
-  "chrome://components",
-  "chrome://connectors-internals",
-  "chrome://crashes",
-  "chrome://credits",
-  "chrome://device-log",
-  "chrome://dino",
-  "chrome://discards",
-  "chrome://download-internals",
-  "chrome://downloads",
-  "chrome://extensions",
-  "chrome://extensions-internals",
-  "chrome://flags",
-  "chrome://gcm-internals",
-  "chrome://gpu",
-  "chrome://help",
-  "chrome://histograms",
-  "chrome://history",
-  "chrome://history-clusters-internals",
-  "chrome://indexeddb-internals",
-  "chrome://inspect",
-  "chrome://interstitials",
-  "chrome://invalidations",
-  "chrome://local-state",
-  "chrome://management",
-  "chrome://media-engagement",
-  "chrome://media-internals",
-  "chrome://metrics-internals",
-  "chrome://net-export",
-  "chrome://net-internals",
-  "chrome://network-errors",
-  "chrome://new-tab-page",
-  "chrome://new-tab-page-third-party",
-  "chrome://newtab",
-  "chrome://ntp-tiles-internals",
-  "chrome://omnibox",
-  "chrome://optimization-guide-internals",
-  "chrome://password-manager",
-  "chrome://password-manager-internals",
-  "chrome://policy",
-  "chrome://predictors",
-  "chrome://prefs-internals",
-  "chrome://print",
-  "chrome://private-aggregation-internals",
-  "chrome://process-internals",
-  "chrome://profile-internals",
-  "chrome://quota-internals",
-  "chrome://safe-browsing",
-  "chrome://serviceworker-internals",
-  "chrome://settings",
-  "chrome://signin-internals",
-  "chrome://site-engagement",
-  "chrome://sync-internals",
-  "chrome://system",
-  "chrome://terms",
-  "chrome://topics-internals",
-  "chrome://tracing",
-  "chrome://translate-internals",
-  "chrome://ukm",
-  "chrome://usb-internals",
-  "chrome://user-actions",
-  "chrome://version",
-  "chrome://web-app-internals",
-  "chrome://webrtc-internals",
-  "chrome://webrtc-logs",
-  "chrome://whats-new",
-  "chrome://internals/session-service",
-];
+import {
+  HEARTBEAT_MS,
+  UNBLOCK_WINDOW_MS,
+  blockHost,
+  cancelUnblock,
+  cleanBlocked,
+  cleanDay,
+  compactDay,
+  confirmUnblock,
+  creditEnd,
+  dateKey,
+  dayStorageKey,
+  hostFromInput,
+  hostFromUrl,
+  isObject,
+  lockBlocks,
+  mergeBackup,
+  migrateLegacyWeek,
+  remoteStorageKey,
+  requestUnblock,
+  setUnblockDelay,
+  settleSettings,
+  shouldTrack,
+  splitByDay,
+} from './core.js';
 
-// Constants for common states/values
-const TAB_STATES = {
-  IDLE: 'idle',
-  ACTIVE: 'active',
-  LOCKED: 'locked'
+// How tracking works: a session only remembers which site was in front and when
+// we last saw it there. Every event and every 30s heartbeat runs tick(), which
+// counts the time since then and looks again. See logic.md.
+
+const DEBUG = false;
+const HEARTBEAT_ALARM = 'heartbeat';
+const IDLE_SECONDS = 120;
+const STREAK_RESET_MS = 5 * 60 * 1000;
+const PUBLISH_INTERVAL_MS = 2 * 60 * 1000;
+const STALE_DEVICE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const BLOCKED = 'limitify_blocked'; // sync; name kept so existing blocks survive
+const SETTINGS = 'screentime_settings'; // sync
+const MACHINE_ID = 'screentime_machine_id'; // local
+const SCHEMA = 'screentime_schema'; // local
+const SLOT_PREFIX = 'u2_'; // sync: u2_<machine>_<weekday> = { d: date, s: sites }
+
+const { local, sync, session: memory } = chrome.storage;
+
+let machineId = null;
+let ready = null;
+let queue = Promise.resolve();
+
+function log(...args) {
+  if (DEBUG) console.log(new Date().toLocaleTimeString(), ...args);
+}
+
+/** Runs tasks one at a time so storage reads and writes never interleave. */
+function enqueue(task) {
+  const result = queue.then(async () => {
+    ready = ready || setup().catch((error) => { ready = null; throw error; });
+    await ready;
+    return task();
+  });
+  queue = result.catch(() => {}); // callers report errors; the queue goes on
+  return result;
+}
+
+const run = (task) => {
+  enqueue(task).catch((error) => console.warn('ScreenTime:', error));
 };
+const queueTick = () => run(tick);
 
-const EMPTY_TAB = {
-  id: null,
-  url: 'newtab',
-  title: null,
-  startTime: null,
-  endTime: null
-};
+// ---------- Setup and migration ----------
 
-const MAX_SESSION_DURATION = 24 * 60 * 60 * 1000;
+async function setup() {
+  const stored = await local.get([MACHINE_ID, SCHEMA]);
+  machineId = stored[MACHINE_ID];
+  if (!machineId) {
+    machineId = crypto.randomUUID();
+    await local.set({ [MACHINE_ID]: machineId });
+  }
+  if (stored[SCHEMA] !== 2) await migrate();
 
-const storage = {
-  _getEndOfDay(date) {
-    const end = new Date(date);
-    end.setHours(23, 59, 59, 999);
-    return end;
-  },
+  chrome.idle.setDetectionInterval(IDLE_SECONDS);
+  // Re-creating an alarm restarts its countdown, so only do it when missing.
+  if (!(await chrome.alarms.get(HEARTBEAT_ALARM))) {
+    await chrome.alarms.create(HEARTBEAT_ALARM, { periodInMinutes: HEARTBEAT_MS / 60000 });
+  }
+  await importSlots(await sync.get(null));
+}
 
-  _getStartOfNextDay(date) {
-    const next = new Date(date);
-    next.setDate(date.getDate() + 1);
-    next.setHours(0, 0, 0, 0);
-    return next;
-  },
+/** Moves the week-only layout used up to 1.0.13 to one entry per date. */
+async function migrate() {
+  const dayKeys = Array.from({ length: 7 }, (_, i) => `data_${i}`);
+  const legacyKeys = ['limitify_curweek', ...dayKeys];
+  const old = await local.get(legacyKeys);
+  const synced = await sync.get(null);
 
-  _getWeekBoundaries(date) {
-    const startweek = new Date(date);
-    startweek.setDate(date.getDate() - date.getDay()); // sunday
-    startweek.setHours(0, 0, 0, 0);
+  const source = isObject(old.limitify_curweek) ? old : synced;
+  const week = source.limitify_curweek;
+  const writes = {};
+  if (typeof week?.start === 'number') {
+    const days = migrateLegacyWeek(week.start, (i) => source[`data_${i}`]);
+    for (const [date, day] of Object.entries(days)) writes[dayStorageKey(date)] = day;
+  }
 
-    const endweek = new Date(startweek);
-    endweek.setDate(startweek.getDate() + 6); // saturday
-    endweek.setHours(23, 59, 59, 999);
-
-    return { start: startweek.getTime(), end: endweek.getTime() };
-  },
-
-  async _resetWeekData(newWeekBoundaries) {
-    log("NEW WEEK: updating curweek in storage & reseting all data");
-    
-    const promises = [
-      this.set("limitify_curweek", newWeekBoundaries),
-      this.set("data_0", {}),
-      this.set("data_1", {}),
-      this.set("data_2", {}),
-      this.set("data_3", {}),
-      this.set("data_4", {}),
-      this.set("data_5", {}),
-      this.set("data_6", {})
-    ];
-    
-    await Promise.all(promises);
-  },
-
-  async _addToDay(url, dayOfWeek, durationSeconds) {
-    const dayData = await this.get(`data_${dayOfWeek}`);
-    
-    dayData[url] = (dayData[url] || 0) + durationSeconds;
-    dayData.total = (dayData.total || 0) + durationSeconds;
-    
-    log(`+${durationSeconds.toFixed(1)} seconds to ${url} on day ${dayOfWeek}`);
-    
-    await this.set(`data_${dayOfWeek}`, dayData);
-  },
-
-  async add(value) {
-    let startDate = new Date(value.startTime);
-    let endDate = new Date(value.endTime);
-    const url = value.url;
-
-    const curweek = await this.get("limitify_curweek");
-    const curweekend = new Date(curweek.end);
-
-    if (startDate > curweekend) {
-      const newWeekBoundaries = this._getWeekBoundaries(startDate);
-      await this._resetWeekData(newWeekBoundaries);
-    }
-
-    // split session into daily chunks
-    while (startDate < endDate) {
-      const endOfCurrentDay = this._getEndOfDay(startDate);
-      const chunkEnd = (endDate <= endOfCurrentDay) ? endDate : endOfCurrentDay;
-      
-      const durationSeconds = (chunkEnd.getTime() - startDate.getTime()) / 1000;
-      const dayOfWeek = startDate.getDay();
-      
-      await this._addToDay(url, dayOfWeek, durationSeconds);
-
-      if (endDate > endOfCurrentDay) {
-        startDate = this._getStartOfNextDay(startDate);
-        
-        const updatedWeek = await this.get("limitify_curweek");
-        const weekEnd = new Date(updatedWeek.end);
-        
-        if (startDate > weekEnd) {
-          const newWeekBoundaries = this._getWeekBoundaries(startDate);
-          await this._resetWeekData(newWeekBoundaries);
-        }
-      } else {
-        break;
+  // Week snapshots that other devices published in the old format.
+  const syncRemovals = [...legacyKeys];
+  const index = isObject(synced.screentime_sync_usage_machines)
+    ? { ...synced.screentime_sync_usage_machines } : {};
+  for (const [id, meta] of Object.entries(index)) {
+    const prefix = `screentime_sync_usage_${id}`;
+    if (id !== machineId && typeof meta?.weekStart === 'number') {
+      const days = migrateLegacyWeek(meta.weekStart, (i) => synced[`${prefix}_data_${i}`]);
+      for (const [date, day] of Object.entries(days)) {
+        const key = remoteStorageKey(date);
+        writes[key] = { ...writes[key], [id]: day };
       }
     }
-  },
-
-  set(key, value) {
-    return new Promise((resolve) => {
-      const data = { [key]: value };
-      chrome.storage.sync.set(data, () => {
-        resolve();
-      });
-    });
-  },
-
-  set_local(key, value) {
-    return new Promise((resolve) => {
-      const data = { [key]: value };
-      chrome.storage.local.set(data, () => {
-        resolve();
-      });
-    });
-  },
-
-  get(key) {
-    return new Promise((resolve) => {
-      chrome.storage.sync.get([key], (result) => {
-        resolve(result[key] || []);
-      });
-    });
-  },
-
-  get_local(key) {
-    return new Promise((resolve) => {
-      chrome.storage.local.get([key], (result) => {
-        resolve(result[key] || []);
-      });
-    });
-  },
-};
-
-chrome.runtime.onInstalled.addListener(() => {
-  const currentdate = new Date();
-  const startweek = new Date(currentdate);
-  startweek.setDate(currentdate.getDate() - currentdate.getDay());
-  startweek.setHours(0, 0, 0, 0);
-  log("startweek set to: " + startweek.toString());
-
-  const endweek = new Date(startweek);
-  endweek.setDate(startweek.getDate() + 6);
-  endweek.setHours(23, 59, 59, 999);
-  log("endweek set to: " + endweek.toString());
-  
-  scheduleNextWeekReset();
-
-  Promise.all([
-    storage.get("data_0"),
-    storage.get("data_1"),
-    storage.get("data_2"),
-    storage.get("data_3"),
-    storage.get("data_4"),
-    storage.get("data_5"),
-    storage.get("data_6"),
-
-    storage.get("limitify_blocked"),
-    storage.get("limitify_curweek"),
-    storage.get_local("limitify_curtab"),
-  ])
-    .then(
-      ([
-        data0,
-        data1,
-        data2,
-        data3,
-        data4,
-        data5,
-        data6,
-        limitifyBlocked,
-        limitifyCurweek,
-        limitifyCurtab,
-      ]) => {
-        log("sunday: " + JSON.stringify(data0));
-        log("monday: " + JSON.stringify(data1));
-        log("tuesday: " + JSON.stringify(data2));
-        log("wednesday: " + JSON.stringify(data3));
-        log("thursday: " + JSON.stringify(data4));
-        log("friday: " + JSON.stringify(data5));
-        log("saturday: " + JSON.stringify(data6));
-        log("limitifyBlocked: " + JSON.stringify(limitifyBlocked));
-        log("limitifyCurweek: " + JSON.stringify(limitifyCurweek));
-        log("limitifyCurtab: " + JSON.stringify(limitifyCurtab));
-
-        storage.set("limitify_data", {});
-        Object.keys(limitifyBlocked).length === 0
-          ? storage.set("limitify_blocked", {})
-          : null;
-
-        Object.keys(limitifyCurweek).length === 0
-          ? storage.set("limitify_curweek", {
-              start: startweek.getTime(),
-              end: endweek.getTime(),
-            })
-          : null;
-
-        storage.set_local("limitify_curtab", {...EMPTY_TAB});
-
-        log("Initialized storage.");
-        
-        checkAndResetWeekIfNeeded();
-        
-        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-          if (tabs && tabs[0]) {
-            log("Browser started - beginning tracking for active tab");
-            updateCurrentTab(tabs[0].id, tabs[0]);
-          }
-        });
-      }
-    )
-    .catch((error) => {
-      log("ERROR: Failed to initialize storage: " + error);
-    });
-});
-
-chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === 'weeklyReset') {
-    log("Weekly reset alarm triggered at Sunday midnight");
-    
-    const newWeekBoundaries = storage._getWeekBoundaries(new Date());
-    await storage._resetWeekData(newWeekBoundaries);
-    
-    scheduleNextWeekReset();
-  }
-});
-
-function log(message) {
-  if (DEBUG) {
-    const timestamp = new Date().toLocaleTimeString();
-    console.log(`[${timestamp}] ${message}`);
-  }
-}
-
-function getNextSundayMidnight() {
-  const now = new Date();
-  const nextSunday = new Date(now);
-  
-  const daysUntilSunday = (7 - now.getDay()) % 7;
-  
-  if (daysUntilSunday === 0 && now.getHours() === 0 && now.getMinutes() === 0) {
-    nextSunday.setDate(now.getDate() + 7);
-  } else if (daysUntilSunday === 0) {
-    nextSunday.setDate(now.getDate() + 7);
-  } else {
-    nextSunday.setDate(now.getDate() + daysUntilSunday);
-  }
-  
-  nextSunday.setHours(0, 0, 0, 0);
-  return nextSunday;
-}
-
-function scheduleNextWeekReset() {
-  const nextSunday = getNextSundayMidnight();
-  const when = nextSunday.getTime();
-  
-  chrome.alarms.create('weeklyReset', { when });
-  log(`Weekly reset scheduled for: ${nextSunday.toString()}`);
-}
-
-async function checkAndResetWeekIfNeeded() {
-  try {
-    const curweek = await storage.get("limitify_curweek");
-    if (!curweek || !curweek.end) {
-      log("No curweek data found, skipping week check");
-      return;
+    if (id === machineId || Date.now() - (meta?.updatedAt || 0) > STALE_DEVICE_MS) {
+      delete index[id];
+      syncRemovals.push(`${prefix}_meta`, ...dayKeys.map((key) => `${prefix}_${key}`));
     }
-    
-    const now = Date.now();
-    const curweekend = curweek.end;
-    
-    if (now > curweekend) {
-      log("Week boundary crossed - resetting weekly data");
-      const newWeekBoundaries = storage._getWeekBoundaries(new Date(now));
-      await storage._resetWeekData(newWeekBoundaries);
-      
-      scheduleNextWeekReset();
-    }
-  } catch (error) {
-    log(`Error checking week reset: ${error}`);
   }
-}
 
-function getCurrentTab() {
-  return new Promise((resolve, reject) => {
-    const queryOptions = { active: true, lastFocusedWindow: true };
-    chrome.tabs.query(queryOptions, ([tab]) => {
-      tab ? resolve(tab) : reject(new Error('Unable to retrieve current tab'));
-    });
+  await local.set({ ...writes, [SCHEMA]: 2 });
+  await local.remove([...legacyKeys, 'limitify_curtab']);
+  await sync.remove(syncRemovals);
+  await sync.set({
+    [BLOCKED]: cleanBlocked(synced[BLOCKED]),
+    screentime_sync_usage_machines: index,
   });
 }
 
-function getUrlHostname(tab) {
-  try {
-    const url = tab.url || 'chrome://newtab/';
-    if (tab.url?.startsWith('chrome-extension://') || tab.url?.startsWith('file:')) {
-      return 'newtab';
+// ---------- Tracking ----------
+
+async function getActiveTab() {
+  const idleState = await chrome.idle.queryState(IDLE_SECONDS);
+  if (idleState === 'locked') return null;
+
+  const win = await chrome.windows.getLastFocused().catch(() => null);
+  if (!win?.focused) return null;
+
+  const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+  // No input for a while only counts if something is playing.
+  if (!tab || (idleState === 'idle' && !tab.audible)) return null;
+  return tab;
+}
+
+async function tick() {
+  const now = Date.now();
+  const guard = await readGuard(now);
+  await enforceBlocks(guard);
+
+  const { session, streak } = await memory.get(['session', 'streak']);
+  const tab = await getActiveTab();
+  const host = hostFromUrl(tab?.url);
+  const tracked = shouldTrack(host, guard.settings) && !guard.blocked[host];
+
+  // Saved before counting: if the worker dies in between we lose a few seconds
+  // instead of counting them twice.
+  await memory.set({ session: tracked ? { host, lastAt: now } : null });
+
+  if (session?.host) {
+    const end = creditEnd(session.lastAt, now);
+    if (end > session.lastAt) {
+      await credit(session.host, session.lastAt, end);
+      await updateStreak(streak, session.lastAt, end, guard.settings);
     }
-    return new URL(url).hostname;
-  } catch (e) {
-    return 'newtab';
   }
+  await publish(now).catch((error) => log('publish failed', error));
 }
 
-async function saveTabSession(tab) {
-  if (!tab?.startTime) return;
-  
-  const endTime = Date.now();
-  const duration = endTime - tab.startTime;
-  
-  // sanity check: reject sessions longer than 24 hours
-  // this catches stale/corrupted startTime values before processing
-  if (duration > MAX_SESSION_DURATION) {
-    log(`Session duration too long (${Math.floor(duration / 1000 / 60)} minutes), likely stale startTime. Skipping save.`);
-    return;
+async function credit(host, from, to) {
+  const chunks = splitByDay(from, to);
+  const stored = await local.get(chunks.map(({ date }) => dayStorageKey(date)));
+  for (const { date, seconds } of chunks) {
+    const day = stored[dayStorageKey(date)] || (stored[dayStorageKey(date)] = {});
+    day[host] = (day[host] || 0) + seconds;
   }
-  
-  // Don't filter out short sessions - they add up!
-  // Even 100ms sessions are valid if user is rapidly switching tabs
-  
-  tab.endTime = endTime;
-  try {
-    await storage.add(tab);
-    log(`Saved session for ${tab.url}: ${Math.floor(duration / 1000)} seconds`);
-  } catch (error) {
-    log(`Failed to save tab session: ${error}`);
-  }
+  await local.set(stored);
+  log(`+${((to - from) / 1000).toFixed(1)}s`, host);
 }
 
-async function updateCurrentTab(tabId, tab) {
-  if (!tab?.url) {
-    log('Invalid tab data');
-    return;
+async function updateStreak(streak, from, to, settings) {
+  const continued = streak && from - streak.lastAt < STREAK_RESET_MS;
+  const next = { ms: (continued ? streak.ms : 0) + (to - from), lastAt: to };
+  if (settings.reminderMin > 0 && next.ms >= settings.reminderMin * 60 * 1000) {
+    next.ms = 0;
+    await remind(settings.reminderMin).catch((error) => log('reminder failed', error));
   }
+  await memory.set({ streak: next });
+}
 
-  const currentTab = await storage.get_local('limitify_curtab');
-  const hostname = getUrlHostname(tab);
+async function remind(minutes) {
+  if (!(await chrome.permissions.contains({ permissions: ['notifications'] }))) return;
+  const span = minutes % 60 === 0 ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`;
+  await chrome.notifications.create('screentime-break', {
+    type: 'basic',
+    iconUrl: 'icons/icon128.png',
+    title: 'Time for a break?',
+    message: `You've been browsing for ${span} without stopping.`,
+  });
+}
 
-  // Save previous tab session if it's a different tab/URL
-  if (currentTab?.startTime && 
-      !CHROME_URLS.includes(`chrome://${currentTab.url}`) &&
-      (currentTab.id !== tabId || currentTab.url !== hostname)) {
-    await saveTabSession(currentTab);
-  }
+// ---------- Blocking ----------
 
-  // Don't track chrome URLs
-  if (CHROME_URLS.includes(`chrome://${hostname}`)) {
-    await storage.set_local('limitify_curtab', {...EMPTY_TAB});
-    return;
-  }
-
-  // If switching to the same tab, don't reset startTime
-  if (currentTab?.id === tabId && currentTab?.url === hostname && currentTab?.startTime) {
-    log(`Already tracking ${hostname}, keeping existing startTime`);
-    return;
-  }
-
-  // Set up tracking for new tab
-  const newTabData = {
-    id: tabId,
-    url: hostname,
-    title: tab.title,
-    startTime: Date.now(),
-    endTime: null
+async function readGuard(now) {
+  const stored = await sync.get([BLOCKED, SETTINGS]);
+  return {
+    blocked: cleanBlocked(stored[BLOCKED]),
+    settings: settleSettings(stored[SETTINGS], now),
   };
-
-  await storage.set_local('limitify_curtab', newTabData);
-  log(`Started tracking: ${hostname}`);
-
-  // Check if site should be blocked
-  const blockedSites = await storage.get('limitify_blocked');
-  if (blockedSites[hostname]) {
-    setTimeout(() => {
-      try {
-        chrome.tabs.remove(tabId);
-      } catch (e) {
-        log(`Error removing blocked tab: ${e}`);
-      }
-    }, 1000);
-  }
 }
 
-chrome.windows.onFocusChanged.addListener(async (windowId) => {
-  const currentTab = await storage.get_local('limitify_curtab');
+async function writeGuard(guard) {
+  await sync.set({ [BLOCKED]: guard.blocked, [SETTINGS]: guard.settings });
+}
 
-  if (windowId === chrome.windows.WINDOW_ID_NONE) {
-    // don't stop tracking if user is just idle (video might be playing)
-    if (isIdle) {
-      log('WINDOW_LOST_FOCUS during idle: keeping tracking (video playing)');
-      return;
-    }
-    
-    log('WINDOW_LOST_FOCUS: left browser window(s)');
-    if (currentTab?.startTime) {
-      await saveTabSession(currentTab);
-      await storage.set_local('limitify_curtab', {...EMPTY_TAB});
-    }
-  } else {
-    log('SWITCHED_WINDOWS: changed browser windows');
+async function enforceBlocks({ blocked }) {
+  if (Object.keys(blocked).length === 0) return;
+  const tabs = await chrome.tabs.query({});
+  await Promise.all(tabs.map(async (tab) => {
+    const url = tab.pendingUrl || tab.url;
+    if (!blocked[hostFromUrl(url)]) return;
+    const page = chrome.runtime.getURL(`blocked.html#${encodeURIComponent(url)}`);
     try {
-      const tab = await getCurrentTab();
-      await updateCurrentTab(tab.id, tab);
-    } catch (error) {
-      log(`Failed to handle window focus: ${error}`);
+      await chrome.tabs.update(tab.id, { url: page });
+    } catch {
+      // Extension pages can't open in incognito tabs, so close those.
+      await chrome.tabs.remove(tab.id).catch(() => {});
     }
+  }));
+}
+
+// ---------- Other devices ----------
+
+/** Shares the last 7 days through sync, writing only days that changed. */
+async function publish(now, force = false) {
+  const { publishedAt = 0 } = await memory.get('publishedAt');
+  if (!force && now - publishedAt < PUBLISH_INTERVAL_MS) return;
+  await memory.set({ publishedAt: now });
+
+  const today = new Date(now);
+  const dates = Array.from({ length: 7 }, (_, i) =>
+    new Date(today.getFullYear(), today.getMonth(), today.getDate() - i));
+  const slotKey = (date) => `${SLOT_PREFIX}${machineId}_${date.getDay()}`;
+  const days = await local.get(dates.map((date) => dayStorageKey(dateKey(date))));
+  const slots = await sync.get(dates.map(slotKey));
+
+  const writes = {};
+  for (const date of dates) {
+    const d = dateKey(date);
+    const s = compactDay(days[dayStorageKey(d)] || {});
+    if (Object.keys(s).length === 0) continue;
+    const previous = slots[slotKey(date)];
+    const changed = previous?.d !== d
+      || Object.keys(s).length !== Object.keys(previous.s).length
+      || Object.entries(s).some(([host, seconds]) => previous.s[host] !== seconds);
+    if (changed) writes[slotKey(date)] = { d, s };
   }
-});
+  if (Object.keys(writes).length) await sync.set(writes);
+}
 
-// track current idle state globally
-let isIdle = false;
-
-chrome.idle.onStateChanged.addListener(async (newState) => {
-  log(`CHANGED STATE TO: ${newState}`);
-  
-  const currentTab = await storage.get_local('limitify_curtab');
-  
-  if (newState === TAB_STATES.IDLE) {
-    // User idle (no input) but screen still on
-    isIdle = true;
-    log(`User went idle, continuing to track (video/reading)`);
-    
-  } else if (newState === TAB_STATES.LOCKED) {
-    // Screen locked - user definitely not using computer
-    // Save session and stop tracking
-    isIdle = false;
-    log(`Screen locked, stopping tracking`);
-    if (currentTab?.startTime) {
-      await saveTabSession(currentTab);
-      await storage.set_local('limitify_curtab', {...EMPTY_TAB});
-    }
-    
-  } else if (newState === TAB_STATES.ACTIVE) {
-    // User returned - start tracking current tab
-    isIdle = false;
-    log(`User active again, resuming tracking`);
-    
-    // If we had stopped tracking (from locked), restart
-    const hasTracking = currentTab?.startTime;
-    if (!hasTracking) {
-      try {
-        const tab = await getCurrentTab();
-        await updateCurrentTab(tab.id, tab);
-      } catch (error) {
-        log(`Failed to resume tracking: ${error}`);
-      }
-    }
+/** Copies other devices' days into local storage, where they are kept for good. */
+async function importSlots(items) {
+  const incoming = {};
+  for (const [key, slot] of Object.entries(items)) {
+    if (!key.startsWith(SLOT_PREFIX) || !slot?.d) continue;
+    const id = key.slice(SLOT_PREFIX.length, key.lastIndexOf('_'));
+    if (id === machineId) continue;
+    (incoming[slot.d] = incoming[slot.d] || {})[id] = cleanDay(slot.s);
   }
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete') {
-    updateCurrentTab(tabId, tab);
+  const keys = Object.keys(incoming).map(remoteStorageKey);
+  if (keys.length === 0) return;
+  const stored = await local.get(keys);
+  for (const [date, devices] of Object.entries(incoming)) {
+    const key = remoteStorageKey(date);
+    stored[key] = { ...stored[key], ...devices };
   }
-});
+  await local.set(stored);
+}
 
-chrome.tabs.onActivated.addListener((activeInfo) => {
-  chrome.tabs.get(activeInfo.tabId, (tab) => {
-    updateCurrentTab(tab.id, tab);
-  });
-});
-
-// CRITICAL: Save time when tab is closed
-chrome.tabs.onRemoved.addListener(async (tabId, removeInfo) => {
-  const currentTab = await storage.get_local('limitify_curtab');
-  
-  // If the closed tab is the one we're tracking, save its session
-  if (currentTab?.id === tabId && currentTab?.startTime) {
-    log(`Tab closed: ${tabId}, saving session`);
-    await saveTabSession(currentTab);
-    await storage.set_local('limitify_curtab', {...EMPTY_TAB});
+async function pruneStaleDevices() {
+  const items = await sync.get(null);
+  const newest = {};
+  for (const [key, slot] of Object.entries(items)) {
+    if (!key.startsWith(SLOT_PREFIX)) continue;
+    const id = key.slice(SLOT_PREFIX.length, key.lastIndexOf('_'));
+    newest[id] = [newest[id] || '', slot?.d || ''].sort()[1];
   }
-});
+  const cutoff = dateKey(Date.now() - STALE_DEVICE_MS);
+  const stale = Object.keys(items).filter((key) => key.startsWith(SLOT_PREFIX)
+    && newest[key.slice(SLOT_PREFIX.length, key.lastIndexOf('_'))] < cutoff);
+  if (stale.length) await sync.remove(stale);
+}
 
-// Handle tab replacement (e.g., when exiting fullscreen on some sites)
-chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
-  chrome.tabs.get(addedTabId, (tab) => {
-    if (tab) {
-      log(`Tab replaced: ${removedTabId} -> ${addedTabId}`);
-      updateCurrentTab(addedTabId, tab);
-    }
-  });
-});
+// ---------- Messages from the popup and blocked page ----------
 
-// Additional listener for tab visibility changes
-// This catches cases where onActivated doesn't fire (e.g., fullscreen mode)
-chrome.tabs.onHighlighted.addListener((highlightInfo) => {
-  if (highlightInfo.tabIds.length > 0) {
-    const tabId = highlightInfo.tabIds[0];
-    chrome.tabs.get(tabId, (tab) => {
-      if (tab) {
-        log(`Tab highlighted: ${tabId}`);
-        updateCurrentTab(tabId, tab);
-      }
-    });
+const PLAIN_SETTINGS = ['trackMode', 'ignored', 'only', 'reminderMin'];
+
+const actions = {
+  getState: (guard) => guard,
+  block: (guard, { host }) => {
+    const clean = hostFromInput(host) || hostFromUrl(`http://${host}`);
+    if (!clean) throw new Error("That doesn't look like a website.");
+    return blockHost(guard, clean);
+  },
+  requestUnblock: (guard, { host }, now) => requestUnblock(guard, host, now),
+  cancelUnblock: (guard, { host }) => cancelUnblock(guard, host),
+  confirmUnblock: (guard, { host }, now) => confirmUnblock(guard, host, now),
+  setDelay: (guard, { minutes }, now) => setUnblockDelay(guard, minutes, now),
+  lock: (guard, { until }, now) => lockBlocks(guard, until, now),
+  updateSettings: (guard, { changes }) => ({
+    ...guard,
+    settings: {
+      ...guard.settings,
+      ...Object.fromEntries(Object.entries(changes).filter(([key]) => PLAIN_SETTINGS.includes(key))),
+    },
+  }),
+};
+
+async function handleMessage(message) {
+  if (message.type === 'import') {
+    const writes = mergeBackup(message.backup, await local.get(null), machineId);
+    await local.set(writes);
+    return { days: Object.keys(writes).length };
   }
+  const action = actions[message.type];
+  if (!action) throw new Error(`Unknown message: ${message.type}`);
+
+  const now = Date.now();
+  const before = await readGuard(now);
+  const after = action(before, message, now);
+  if (after !== before) await writeGuard(after);
+  await tick();
+  return { ...after, unblockWindowMs: UNBLOCK_WINDOW_MS };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return false;
+  enqueue(() => handleMessage(message)).then(
+    (data) => sendResponse({ ok: true, data }),
+    (error) => sendResponse({ ok: false, error: error.message }),
+  );
+  return true;
 });
 
-chrome.runtime.setUninstallURL(
-  "https://forms.gle/3f8MTHYmVVpL9jCK9"
-)
+// ---------- Events ----------
+// Each one just means "look again"; tick() works out what actually changed.
 
+chrome.runtime.onInstalled.addListener(queueTick);
+chrome.runtime.onStartup.addListener(() => {
+  run(pruneStaleDevices);
+  queueTick();
+});
+chrome.alarms.onAlarm.addListener(({ name }) => {
+  if (name === HEARTBEAT_ALARM) queueTick();
+  else chrome.alarms.clear(name); // weeklyReset from older versions
+});
+chrome.idle.onStateChanged.addListener(queueTick);
+chrome.windows.onFocusChanged.addListener(queueTick);
+chrome.tabs.onActivated.addListener(queueTick);
+chrome.tabs.onRemoved.addListener(queueTick);
+chrome.tabs.onReplaced.addListener(queueTick);
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url || change.audible !== undefined) queueTick();
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'sync') return;
+  if (changes[BLOCKED] || changes[SETTINGS]) queueTick();
+  const slots = Object.fromEntries(Object.entries(changes)
+    .filter(([key]) => key.startsWith(SLOT_PREFIX))
+    .map(([key, { newValue }]) => [key, newValue]));
+  if (Object.keys(slots).length) run(() => importSlots(slots));
+});
+
+chrome.runtime.setUninstallURL('https://forms.gle/3f8MTHYmVVpL9jCK9');

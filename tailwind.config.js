@@ -1,19 +1,15 @@
+const names = [
+  'ink', 'muted', 'line', 'control', 'control-hover', 'raised', 'track', 'bar',
+  'bar-hover', 'switch', 'accent', 'link', 'danger', 'danger-text',
+];
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
-  content: [
-    './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/components/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/app/**/*.{js,ts,jsx,tsx,mdx}',
-  ],
-  darkMode: 'class',
+  content: ['./src/**/*.{ts,tsx}'],
   theme: {
     extend: {
-      backgroundImage: {
-        'gradient-radial': 'radial-gradient(var(--tw-gradient-stops))',
-        'gradient-conic':
-          'conic-gradient(from 180deg at 50% 50%, var(--tw-gradient-stops))',
-      },
+      // Values live in public/theme.css, which the blocked page uses too.
+      colors: Object.fromEntries(names.map((name) => [name, `var(--${name})`])),
     },
   },
-  plugins: [],
 }

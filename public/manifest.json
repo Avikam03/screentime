@@ -1,29 +1,32 @@
 {
-    "name": "ScreenTime",
-    "description": "tldr; browser screen time plugin",
-    "version": "1.0.13",
-    "manifest_version": 3,
-    "icons": {
-      "16": "icons/icon16.png",
-      "32": "icons/icon32.png",
-      "48": "icons/icon48.png",
-      "128": "icons/icon128.png"
-    },
-    "action": {
-      "default_title": "ScreenTime",
-      "default_popup": "index.html"
-    },
-    "background": {
-      "service_worker": "background.js",
-      "type": "module"
-    },
-    "permissions": [
-      "tabs",
-      "activeTab",
-      "storage",
-      "background",
-      "unlimitedStorage",
-      "idle",
-      "alarms"
-    ]
-  }
+  "name": "ScreenTime",
+  "description": "tldr; browser screen time plugin",
+  "version": "1.1.0",
+  "manifest_version": 3,
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "ScreenTime",
+    "default_popup": "index.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "tabs",
+    "storage",
+    "unlimitedStorage",
+    "idle",
+    "alarms",
+    "favicon"
+  ],
+  "minimum_chrome_version": "120",
+  "optional_permissions": [
+    "notifications"
+  ]
+}

@@ -12,3 +12,7 @@ To build & test the extension in chrome
 4. Click "Load unpacked"
 5. Select the `out` directory
 6. The extension should now be loaded in chrome
+
+### Tests
+
+`npm test` covers the logic in `public/core.js`. See `logic.md` for how tracking and blocking work.

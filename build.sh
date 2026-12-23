@@ -1,21 +1,18 @@
 #!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
 
 npm run build
 
-# Define the directories
-old_dir="./out/_next"
-new_dir="./out/next"
+# Chrome rejects extension folders that start with an underscore.
+mv out/_next out/next
+find out -type f \( -name "*.html" -o -name "*.css" -o -name "*.js" -o -name "*.json" \) \
+  -exec sed -i.bak 's#/_next/#/next/#g' {} \;
+find out -name "*.bak" -delete
 
-# Rename the directory
-if [ -d "$old_dir" ]; then
-    mv "$old_dir" "$new_dir"
-    echo "Renamed $old_dir to $new_dir"
-else
-    echo "Directory $old_dir does not exist."
-    exit 1
-fi
+# Store listing images and the Next.js error page aren't part of the extension.
+rm -rf out/chromestore out/404.html
 
-# Update paths in HTML, CSS, and JS files
-find ./out -type f \( -name "*.html" -o -name "*.css" -o -name "*.js" -o -name "*.json" \) -exec sed -i '' 's#/_next/#/next/#g' {} \;
-
-echo "Updated path references from /_next/ to /next/"
+rm -f out.zip
+(cd out && zip -qr ../out.zip . -x "*.DS_Store")
+echo "Built out/ (load unpacked) and out.zip (upload to the Chrome Web Store)"

@@ -1,501 +1,268 @@
-import Image from "next/image";
-import { Inter } from "next/font/google";
-import { useState, useEffect, useCallback, KeyboardEvent } from "react";
-
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { dateKey, dayTotal, hostFromInput, sumDays, weekDates } from "../../public/core.js";
+import SettingsView from "../components/settings";
+import SiteRow from "../components/siterow";
 import WeekGraph from "../components/weekgraph";
+import {
+  formatDate, formatDuration, Guard, History, loadHistory, Message, refreshMs, send,
+} from "../lib/client";
 
-const inter = Inter({ subsets: ["latin"] });
+type SortField = "website" | "time" | "blocked";
 
-type ScreenTime = {
-  [key: string]: {
-    [key: string]: number;
-  };
-};
+const iconButton = "rounded-lg p-2 text-muted hover:bg-control hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent";
 
-type SortField = 'website' | 'time' | 'blocked';
-type SortDirection = 'asc' | 'desc';
+function Icon({ path }: { path: string }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={path} />
+    </svg>
+  );
+}
 
-const urlFavicons: Record<string, string> = {
-  "mail.google.com": "https://i.imgur.com/RONfcuW.png",
-  "calendar.google.com": "https://i.imgur.com/OoAyUL7.png",
-  "learn.uwaterloo.ca": "https://i.imgur.com/yVvwU3l.png",
-  "web.whatsapp.com": "https://i.imgur.com/47PgHxi.png",
-  "linkedin.com": "https://icon.horse/icon/linkedin.com",
-  "www.linkedin.com": "https://icon.horse/icon/linkedin.com",
-  "app.crowdmark.com":
-    "https://crowdmark.com/wp-content/uploads/2022/10/favicon.png",
-  "adfs.uwaterloo.ca": "https://uwaterloo.ca/favicon.ico",
+const ICONS = {
+  left: "M15 5l-7 7 7 7",
+  right: "M9 5l7 7-7 7",
+  moon: "M20.35 15.35A9 9 0 018.65 3.65 9 9 0 1020.35 15.35z",
+  sun: "M12 3v1m0 16v1m9-9h-1M4 12H3m15.36 6.36l-.7-.7M6.34 6.34l-.7-.7m12.72 0l-.7.7M6.34 17.66l-.7.7M16 12a4 4 0 11-8 0 4 4 0 018 0z",
+  settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
 };
 
 export default function Home() {
-  const [loading, setLoading] = useState(false);
-  const [processedData, setProcessedData] = useState(
-    {} as { [key: string]: number }
-  );
-  const [weekData, setWeekData] = useState([] as number[]);
-  const [selectedBarIndex, setSelectedBarIndex] = useState(0);
-  const [todayIndex, setTodayIndex] = useState(0);
-  const [allData, setAllData] = useState<ScreenTime>({});
-  const [blockedData, setBlockedData] = useState(
-    {} as { [key: string]: boolean }
-  );
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filteredData, setFilteredData] = useState<{ [key: string]: number }>({});
-  const [sortField, setSortField] = useState<SortField>('time');
-  const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
-  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
+  const [history, setHistory] = useState<History | null>(null);
+  const [guard, setGuard] = useState<Guard | null>(null);
+  const [error, setError] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  const [view, setView] = useState<"usage" | "settings">("usage");
+  const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState<string | null>(() => dateKey(Date.now()));
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<{ field: SortField; desc: boolean }>({ field: "time", desc: true });
+  const [dark, setDark] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
 
-  const handleBarClick = (index: number) => {
-    setSelectedBarIndex(index);
-    // Do something with the selected bar data
-  };
+  const reload = useCallback(async () => setHistory(await loadHistory()), []);
 
-  const handleToggle =
-    (website: string) => (event: React.ChangeEvent<HTMLInputElement>) => {
-      const newBlockedData = { ...blockedData };
-      const isBlocking = !newBlockedData[website];
-      newBlockedData[website] = isBlocking;
-      setBlockedData(newBlockedData);
-
-      import("../../public/storage.js").then((storage) =>
-        Promise.all([
-          storage.default.set("limitify_blocked", newBlockedData),
-        ]).then(() => {
-          // If blocking, check if current tab matches and close it
-          if (isBlocking && typeof chrome !== 'undefined' && chrome.tabs) {
-            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-              if (tabs && tabs[0] && tabs[0].url) {
-                try {
-                  const currentHostname = new URL(tabs[0].url).hostname;
-                  if (currentHostname === website) {
-                    chrome.tabs.remove(tabs[0].id!);
-                  }
-                } catch (e) {
-                  // Invalid URL, ignore
-                }
-              }
-            });
-          }
-        })
-      );
-    };
-
-  useEffect(() => {
-    setLoading(true);
-
-    // Run the code only on the client-side
-    if (typeof window !== "undefined") {
-      Promise.all([
-        import("../../public/storage.js").then((storage) =>
-          storage.default.get("data_0")
-        ),
-        import("../../public/storage.js").then((storage) =>
-          storage.default.get("data_1")
-        ),
-        import("../../public/storage.js").then((storage) =>
-          storage.default.get("data_2")
-        ),
-        import("../../public/storage.js").then((storage) =>
-          storage.default.get("data_3")
-        ),
-        import("../../public/storage.js").then((storage) =>
-          storage.default.get("data_4")
-        ),
-        import("../../public/storage.js").then((storage) =>
-          storage.default.get("data_5")
-        ),
-        import("../../public/storage.js").then((storage) =>
-          storage.default.get("data_6")
-        ),
-        import("../../public/storage.js").then((storage) =>
-          storage.default.get("limitify_blocked")
-        ),
-      ]).then(
-        ([data0, data1, data2, data3, data4, data5, data6, blockedResult]) => {
-          var tempAllData: ScreenTime = {
-            "0": data0,
-            "1": data1,
-            "2": data2,
-            "3": data3,
-            "4": data4,
-            "5": data5,
-            "6": data6,
-          };
-
-          var curDate = new Date();
-
-          setSelectedBarIndex(curDate.getDay());
-          setTodayIndex(curDate.getDay());
-          setAllData(tempAllData);
-
-          // Process "limitify_blocked"
-          if (blockedResult) {
-            setBlockedData(blockedResult);
-          }
-
-          var weekData = [];
-          weekData.push(tempAllData["0"]?.total || 0);
-          weekData.push(tempAllData["1"]?.total || 0);
-          weekData.push(tempAllData["2"]?.total || 0);
-          weekData.push(tempAllData["3"]?.total || 0);
-          weekData.push(tempAllData["4"]?.total || 0);
-          weekData.push(tempAllData["5"]?.total || 0);
-          weekData.push(tempAllData["6"]?.total || 0);
-
-          setWeekData(weekData);
-
-          setLoading(false);
-        }
-      );
+  const onSend = useCallback(async (message: Message) => {
+    try {
+      setGuard(await send(message));
+      setError("");
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
     }
   }, []);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && allData && Object.keys(allData).length > 0) {
-      setLoading(true);
-      var daydata: { [key: string]: number } =
-        allData[selectedBarIndex.toString()] || {};
-      
-      // If viewing today, add blocked sites with 0 time
-      if (selectedBarIndex === todayIndex) {
-        Object.keys(blockedData).forEach((site) => {
-          if (blockedData[site] === true && !(site in daydata)) {
-            daydata[site] = 0;
-          }
-        });
-      }
-      
-      var sortedData = Object.entries(daydata).sort((a, b) => b[1] - a[1]);
-      daydata = Object.fromEntries(sortedData);
-      setProcessedData(daydata);
-      setFilteredData(daydata);
-      setLoading(false);
-    }
-  }, [selectedBarIndex, todayIndex, blockedData, allData]);
+    setDark(document.documentElement.classList.contains("dark"));
+    if (window.location.hash === "#settings") setView("settings");
+
+    // getState also makes the worker count the time up to this moment.
+    const refresh = () => onSend({ type: "getState" }).then(reload);
+    refresh();
+    const poll = setInterval(refresh, refreshMs);
+    const clock = setInterval(() => setNow(Date.now()), 1000);
+    return () => { clearInterval(poll); clearInterval(clock); };
+  }, [onSend, reload]);
 
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
-        setSearchOpen(true);
+        setView("usage");
+        setTimeout(() => search.current?.focus());
       }
     };
-
-    document.addEventListener('keydown', handleKeyDown as any);
-    return () => document.removeEventListener('keydown', handleKeyDown as any);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  useEffect(() => {
-    if (searchQuery) {
-      const filtered = Object.entries(processedData)
-        .filter(([key]) => 
-          key.toLowerCase().includes(searchQuery.toLowerCase()) && 
-          key !== "total" && 
-          key !== ""
-        )
-        .reduce((acc, [key, value]) => ({...acc, [key]: value}), {});
-      setFilteredData(filtered);
-    } else {
-      setFilteredData(processedData);
-    }
-  }, [searchQuery, processedData]);
+  const today = dateKey(now);
+  const dates = useMemo(() => weekDates(offset, now), [offset, today]); // eslint-disable-line react-hooks/exhaustive-deps
+  const totals = dates.map((date) => dayTotal(history?.[date]));
+  const hasEarlier = Object.keys(history ?? {}).some((date) => date < dates[0]);
 
-  useEffect(() => {
-    if (searchOpen) {
-      // Find and focus the search input when searchOpen becomes true
-      const searchInput = document.getElementById('website-search');
-      searchInput?.focus();
-    }
-  }, [searchOpen]);
+  const usage = useMemo(
+    () => sumDays(selected ? [history?.[selected]] : dates.map((date) => history?.[date])) as Record<string, number>,
+    [history, selected, dates],
+  );
+  const total = dayTotal(usage);
 
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSearchQuery(e.target.value);
-  };
-
-  const handleBlur = () => {
-    setSearchOpen(false);
-  };
-
-  const handleSort = (field: SortField) => {
-    if (sortField === field) {
-      // If clicking the same field, toggle direction
-      setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc');
-    } else {
-      // If clicking a new field, set it with default direction
-      setSortField(field);
-      setSortDirection(field === 'time' ? 'desc' : 'asc');
-    }
-  };
-
-  const getSortedData = () => {
-    const dataEntries = Object.entries(filteredData)
-      .filter(([key]) => key !== "total" && key !== "");
-
-    return dataEntries.sort(([keyA, valueA], [keyB, valueB]) => {
-      if (sortField === 'website') {
-        return sortDirection === 'asc' 
-          ? keyA.localeCompare(keyB)
-          : keyB.localeCompare(keyA);
-      }
-      if (sortField === 'time') {
-        return sortDirection === 'asc'
-          ? valueA - valueB
-          : valueB - valueA;
-      }
-      if (sortField === 'blocked') {
-        const blockedA = blockedData[keyA] || false;
-        const blockedB = blockedData[keyB] || false;
-        return sortDirection === 'asc'
-          ? Number(blockedA) - Number(blockedB)
-          : Number(blockedB) - Number(blockedA);
-      }
-      return 0;
+  const blocked = guard?.blocked ?? {};
+  const isCurrent = selected ? selected === today : offset === 0;
+  const text = query.trim().toLowerCase();
+  const hosts = Array.from(new Set([...Object.keys(usage), ...(isCurrent ? Object.keys(blocked) : [])]))
+    .filter((host) => host.includes(text))
+    .sort((a, b) => {
+      const byTime = (usage[b] ?? 0) - (usage[a] ?? 0);
+      const direction = sort.desc ? 1 : -1;
+      if (sort.field === "website") return direction * b.localeCompare(a);
+      if (sort.field === "blocked") return direction * (Number(!!blocked[b]) - Number(!!blocked[a])) || byTime;
+      return direction * byTime;
     });
-  };
+  const busiest = Math.max(1, ...Object.values(usage));
+  const typedHost = hostFromInput(query);
 
-  useEffect(() => {
-    // Check if user has theme saved in localStorage
-    const savedTheme = localStorage.getItem('theme');
-    if (savedTheme) {
-      setTheme(savedTheme as 'light' | 'dark');
-      document.documentElement.classList.toggle('dark', savedTheme === 'dark');
-    } else {
-      // If no saved theme, check system preference
-      const systemTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-      setTheme(systemTheme);
-      document.documentElement.classList.toggle('dark', systemTheme === 'dark');
+  const goToWeek = (next: number) => {
+    setOffset(next);
+    // Keep the same weekday, but never land on a day that hasn't happened.
+    if (selected) {
+      const date = weekDates(next, now)[dates.indexOf(selected)];
+      setSelected(date > today ? today : date);
     }
-  }, []);
+  };
 
   const toggleTheme = () => {
-    const newTheme = theme === 'light' ? 'dark' : 'light';
-    setTheme(newTheme);
-    document.documentElement.classList.toggle('dark');
-    localStorage.setItem('theme', newTheme);
+    document.documentElement.classList.toggle("dark", !dark);
+    localStorage.setItem("theme", dark ? "light" : "dark");
+    setDark(!dark);
   };
 
+  const sortBy = (field: SortField) => {
+    setSort((s) => (s.field === field ? { field, desc: !s.desc } : { field, desc: field !== "website" }));
+  };
+
+  const sortButton = (field: SortField, label: string) => (
+    <button onClick={() => sortBy(field)} className={sort.field === field ? "text-ink" : "hover:text-ink"}>
+      {label}{sort.field === field && (sort.desc ? " ↓" : " ↑")}
+    </button>
+  );
+
+  const heading = selected === null
+    ? offset === 0 ? "This week" : "Week total"
+    : selected === today ? "Today" : formatDate(selected, { weekday: "long", month: "short", day: "numeric" });
+  const countedDays = totals.filter((seconds) => seconds > 0).length;
+
+  if (!history || !guard) {
+    return (
+      <main className="app p-5 text-sm text-muted">
+        {error ? `Couldn't load your screen time. ${error}` : null}
+      </main>
+    );
+  }
+
   return (
-    <body className={`bg-white dark:bg-[#272624] min-h-screen ${inter.className}`}>
-      <div className="px-3 py-3">
-        {loading ? (
-          <h2 className="mt-4 text-4xl font-extrabold text-black dark:text-white">
-            Loading...
-          </h2>
-        ) : null}
+    <main className="app">
+      <header className="flex items-center justify-between py-3 pl-5 pr-3">
+        {view === "settings" ? (
+          <button onClick={() => setView("usage")} className="-ml-2 flex items-center gap-1 rounded-lg p-1 pr-2 text-base font-semibold text-ink hover:bg-control">
+            <Icon path={ICONS.left} />Settings
+          </button>
+        ) : (
+          <div className="flex rounded-lg bg-control p-0.5 text-[13px]">
+            {([["Day", selected !== null], ["Week", selected === null]] as const).map(([label, active]) => (
+              <button
+                key={label}
+                aria-pressed={active}
+                onClick={() => {
+                  if (active) return;
+                  setSelected(label === "Week" ? null : offset === 0 ? today : dates[6]);
+                }}
+                className={`rounded-md px-3 py-1 ${active ? "bg-raised font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="flex">
+          <button onClick={toggleTheme} aria-label={dark ? "Use light theme" : "Use dark theme"} className={iconButton}>
+            <Icon path={dark ? ICONS.sun : ICONS.moon} />
+          </button>
+          {view === "usage" && (
+            <button onClick={() => setView("settings")} aria-label="Settings" className={iconButton}>
+              <Icon path={ICONS.settings} />
+            </button>
+          )}
+        </div>
+      </header>
 
-        <div className="flex flex-col">
-          <div className="flex justify-between items-center">
-            <div className="flex flex-col">
-              <h2 className="ml-2 mt-4 text-lg text-black dark:text-white">Usage</h2>
-              <h1 className="ml-2 mt-2 text-4xl text-black dark:text-white">
-                {processedData["total"] == undefined
-                  ? "no usage recorded"
-                  : Math.ceil(processedData["total"]) > 3600
-                  ? Math.floor(Math.ceil(processedData["total"]) / 3600) +
-                    "h " +
-                    Math.floor((Math.ceil(processedData["total"]) % 3600) / 60) +
-                    "min"
-                  : Math.ceil(processedData["total"]) > 60
-                  ? Math.floor(Math.ceil(processedData["total"]) / 60) + "min"
-                  : Math.floor(Math.ceil(processedData["total"])) + "s"}
-              </h1>
+      {error && <p role="alert" className="mx-5 mb-3 text-[13px] text-danger-text">{error}</p>}
+
+      {view === "settings" ? (
+        <SettingsView guard={guard} history={history} now={now} onSend={onSend} onImported={reload} />
+      ) : (
+        <div className="px-5 pb-4">
+          <div className="flex items-end justify-between">
+            <div>
+              <h1 className="text-[13px] text-muted">{heading}</h1>
+              <p className="text-[34px] font-semibold leading-tight tracking-tight text-ink">{formatDuration(total)}</p>
             </div>
+            <p className="pb-1.5 text-right text-[13px] text-muted">
+              Daily average<br />
+              <span className="tabular-nums text-ink">
+                {formatDuration(countedDays ? totals.reduce((a, b) => a + b, 0) / countedDays : 0)}
+              </span>
+            </p>
+          </div>
 
-            <button
-              onClick={toggleTheme}
-              className="p-2 rounded-lg bg-gray-100 dark:bg-[#31302e] 
-                hover:ring-2 hover:ring-neutral-400 dark:hover:ring-neutral-600
-                transition-all duration-200 ease-in-out
-                mr-2"
-              aria-label="Toggle theme"
-            >
-              {theme === 'light' ? (
-                <svg 
-                  className="w-6 h-6 text-neutral-700" 
-                  fill="none" 
-                  stroke="currentColor" 
-                  viewBox="0 0 24 24"
-                >
-                  <path 
-                    strokeLinecap="round" 
-                    strokeLinejoin="round" 
-                    strokeWidth={2} 
-                    d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" 
-                  />
-                </svg>
-              ) : (
-                <svg 
-                  className="w-6 h-6 text-neutral-200" 
-                  fill="none" 
-                  stroke="currentColor" 
-                  viewBox="0 0 24 24"
-                >
-                  <path 
-                    strokeLinecap="round" 
-                    strokeLinejoin="round" 
-                    strokeWidth={2} 
-                    d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" 
-                  />
-                </svg>
-              )}
+          <div className="mb-3 mt-3 flex items-center justify-between">
+            <button className={`${iconButton} -ml-2`} disabled={!hasEarlier} onClick={() => goToWeek(offset - 1)} aria-label="Previous week">
+              <Icon path={ICONS.left} />
+            </button>
+            <span className="text-[13px] text-muted">
+              {formatDate(dates[0], { month: "short", day: "numeric" })} – {formatDate(dates[6], { month: "short", day: "numeric" })}
+            </span>
+            <button className={`${iconButton} -mr-2`} disabled={offset === 0} onClick={() => goToWeek(offset + 1)} aria-label="Next week">
+              <Icon path={ICONS.right} />
             </button>
           </div>
 
-          <WeekGraph
-            data={weekData}
-            selectedBarIndex={selectedBarIndex}
-            onBarClick={handleBarClick}
+          <WeekGraph dates={dates} totals={totals} today={today} selected={selected} onSelect={setSelected} />
+
+          <input
+            ref={search}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search, or type a website to block"
+            aria-label="Search websites, or type one to block"
+            className="mt-4 w-full rounded-lg bg-control px-3 py-2 text-sm text-ink placeholder:text-muted"
           />
 
-          <div className="relative mb-4">
-            <div className="flex items-center">
-              <input
-                id="website-search"
-                type="text"
-                placeholder="Search websites... (⌘K)"
-                value={searchQuery}
-                onChange={handleSearchChange}
-                onFocus={() => setSearchOpen(true)}
-                onBlur={handleBlur}
-                className={`w-full px-4 py-2 text-sm text-black dark:text-white 
-                  bg-gray-100 dark:bg-[#31302e] rounded-lg 
-                  focus:outline-none
-                  transition-all duration-200 ease-in-out
-                  ${searchOpen ? 
-                    'ring-1 ring-neutral-400 dark:ring-neutral-600 shadow-md bg-white dark:bg-[#3b3a38]' : 
-                    'ring-0 shadow-none'
-                  }`}
-              />
-              <div className={`absolute right-3 top-2.5 text-sm 
-                transition-colors duration-200 ease-in-out
-                ${searchOpen ? 
-                  'text-neutral-600 dark:text-neutral-400' : 
-                  'text-gray-400'
-                }`}>
-                {searchOpen ? '⌘K' : '⌘K'}
-              </div>
-            </div>
-          </div>
+          {typedHost && !hosts.includes(typedHost) && (
+            <button
+              onClick={() => onSend({ type: "block", host: typedHost }).then((ok) => { if (ok) setQuery(""); })}
+              className="mt-2 w-full rounded-lg px-3 py-2 text-left text-sm text-link hover:bg-control"
+            >
+              {blocked[typedHost] ? `${typedHost} is already blocked` : `Block ${typedHost}`}
+            </button>
+          )}
 
-          <div className="mb-4 flex flex-col">
-            <div className="sm:-mx-6 lg:-mx-8">
-              <div className="inline-block min-w-full py-2 sm:px-6 lg:px-8">
-                <div className="overflow-x-auto">
-                  <table className="min-w-full text-sm font-light text-left">
-                    <thead className="border-b font-medium border-neutral-500">
-                      <tr>
-                        <th scope="col" className="px-6 py-4 text-black dark:text-white">
-                          <div className="flex items-center">
-                            <button
-                              onClick={() => handleSort('website')}
-                              className="hover:text-neutral-600 dark:hover:text-neutral-400"
-                            >
-                              Website
-                              {sortField === 'website' && (
-                                <span className="ml-1 inline-block">
-                                  {sortDirection === 'asc' ? '↑' : '↓'}
-                                </span>
-                              )}
-                            </button>
-                          </div>
-                        </th>
-                        <th scope="col" className="px-6 py-4 text-black dark:text-white whitespace-nowrap w-24">
-                          <button
-                            onClick={() => handleSort('time')}
-                            className="hover:text-neutral-600 dark:hover:text-neutral-400"
-                          >
-                            Time
-                            {sortField === 'time' && (
-                              <span className="ml-1 inline-block">
-                                {sortDirection === 'asc' ? '↑' : '↓'}
-                              </span>
-                            )}
-                          </button>
-                        </th>
-                        {selectedBarIndex == todayIndex && (
-                          <th scope="col" className="px-6 py-4 text-black dark:text-white whitespace-nowrap w-24">
-                            <button
-                              onClick={() => handleSort('blocked')}
-                              className="hover:text-neutral-600 dark:hover:text-neutral-400"
-                            >
-                              Block
-                              {sortField === 'blocked' && (
-                                <span className="ml-1 inline-block">
-                                  {sortDirection === 'asc' ? '↑' : '↓'}
-                                </span>
-                              )}
-                            </button>
-                          </th>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {getSortedData().map(
-                        ([key, value], idx) => (
-                          <tr
-                            key={key}
-                            className={idx % 2 === 0 ? "bg-[#f4f5f5] dark:bg-[#31302e]" : ""}
-                          >
-                            <td className="px-6 py-4 font-medium">
-                              <div className="flex items-center">
-                                <div className="flex-shrink-0">
-                                  <Image
-                                    src={
-                                      urlFavicons[key] ?? 
-                                      `https://www.google.com/s2/favicons?domain=${key}&sz=32`
-                                    }
-                                    width={32}
-                                    height={32}
-                                    onError={(e) => {
-                                      e.currentTarget.onerror = null;
-                                      e.currentTarget.src =
-                                        "https://www.google.com/s2/favicons?domain=example.com&sz=32";
-                                    }}
-                                    alt=""
-                                    className="min-w-[32px]"
-                                  />
-                                </div>
-                                <div
-                                  className="ml-2 text-black dark:text-white truncate max-w-[200px] hover:text-clip hover:overflow-visible"
-                                >
-                                  {key}
-                                </div>
-                              </div>
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap text-black dark:text-white">
-                              {Math.ceil(value) > 3600
-                                ? `${Math.floor(Math.ceil(value) / 3600)}h ${Math.floor(
-                                    (Math.ceil(value) % 3600) / 60
-                                  )}min`
-                                : Math.ceil(value) > 60
-                                ? `${Math.floor(Math.ceil(value) / 60)}min`
-                                : `${Math.floor(Math.ceil(value))}s`}
-                            </td>
-                            {selectedBarIndex == todayIndex && (
-                              <td className="px-6 py-4 whitespace-nowrap">
-                                <label className="relative inline-flex items-center cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    className="sr-only peer"
-                                    checked={blockedData[key]}
-                                    onChange={handleToggle(key)}
-                                  />
-                                  <div className="w-11 h-6 bg-gray-200 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-[#3b82f7]"></div>
-                                </label>
-                              </td>
-                            )}
-                          </tr>
-                        )
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+          {hosts.length > 0 ? (
+            <>
+              <div className="mt-3 flex justify-between text-xs text-muted">
+                {sortButton("website", "Website")}
+                <span className="flex gap-4">
+                  {sortButton("time", "Time")}
+                  {sortButton("blocked", "Block")}
+                </span>
               </div>
-            </div>
-          </div>
+              <ul className="mt-1 divide-y divide-line">
+                {hosts.map((host) => (
+                  <SiteRow
+                    key={host}
+                    host={host}
+                    seconds={usage[host] ?? 0}
+                    share={(usage[host] ?? 0) / busiest}
+                    blocked={!!blocked[host]}
+                    settings={guard.settings}
+                    now={now}
+                    onBlock={() => onSend({ type: "block", host })}
+                    onRequestUnblock={() => onSend({ type: "requestUnblock", host })}
+                    onCancelUnblock={() => onSend({ type: "cancelUnblock", host })}
+                    onConfirmUnblock={() => onSend({ type: "confirmUnblock", host })}
+                  />
+                ))}
+              </ul>
+            </>
+          ) : !typedHost && (
+            <p className="py-10 text-center text-sm text-muted">
+              {query ? "No websites match." : "No browsing recorded."}
+            </p>
+          )}
         </div>
-      </div>
-    </body>
+      )}
+    </main>
   );
 }
