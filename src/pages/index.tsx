@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dateKey, dayTotal, hostFromInput, sumDays, weekDates } from "../../public/core.js";
+import { dateKey, dayTotal, hostFromInput, monthDates, monthOffset, sumDays, weekDates, weekOffset } from "../../public/core.js";
 import SettingsView from "../components/settings";
 import SiteRow from "../components/siterow";
-import WeekGraph from "../components/weekgraph";
+import UsageGraph from "../components/usagegraph";
 import {
-  formatDate, formatDuration, Guard, History, loadHistory, Message, refreshMs, send,
+  FOREVER, formatClock, formatDate, formatDuration, Guard, History, loadHistory, Message, refreshMs, send,
 } from "../lib/client";
 
 type SortField = "website" | "time" | "blocked";
@@ -34,7 +34,8 @@ export default function Home() {
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [view, setView] = useState<"usage" | "settings">("usage");
-  const [offset, setOffset] = useState(0);
+  const [isMonth, setIsMonth] = useState(false);
+  const [offset, setOffset] = useState(0); // weeks, or months in the month view
   const [selected, setSelected] = useState<string | null>(() => dateKey(Date.now()));
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ field: SortField; desc: boolean }>({ field: "time", desc: true });
@@ -79,7 +80,7 @@ export default function Home() {
   }, []);
 
   const today = dateKey(now);
-  const dates = useMemo(() => weekDates(offset, now), [offset, today]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dates = useMemo(() => (isMonth ? monthDates : weekDates)(offset, now), [isMonth, offset, today]); // eslint-disable-line react-hooks/exhaustive-deps
   const totals = dates.map((date) => dayTotal(history?.[date]));
   const hasEarlier = Object.keys(history ?? {}).some((date) => date < dates[0]);
 
@@ -90,9 +91,11 @@ export default function Home() {
   const total = dayTotal(usage);
 
   const blocked = guard?.blocked ?? {};
+  const limits = guard?.settings.limits ?? {};
+  const pausedUntil = guard?.settings.pausedUntil ?? 0;
   const isCurrent = selected ? selected === today : offset === 0;
   const text = query.trim().toLowerCase();
-  const hosts = Array.from(new Set([...Object.keys(usage), ...(isCurrent ? Object.keys(blocked) : [])]))
+  const hosts = Array.from(new Set([...Object.keys(usage), ...(isCurrent ? [...Object.keys(blocked), ...Object.keys(limits)] : [])]))
     .filter((host) => host.includes(text))
     .sort((a, b) => {
       const byTime = (usage[b] ?? 0) - (usage[a] ?? 0);
@@ -103,8 +106,27 @@ export default function Home() {
     });
   const busiest = Math.max(1, ...Object.values(usage));
   const typedHost = hostFromInput(query);
+  const isNew = Object.keys(history ?? {}).length === 0;
 
-  const goToWeek = (next: number) => {
+  const showDay = (date: string) => {
+    setIsMonth(false);
+    setOffset(weekOffset(date, now));
+    setSelected(date);
+  };
+
+  const period = isMonth ? "Month" : selected ? "Day" : "Week";
+  const showPeriod = (next: string) => {
+    if (next === period) return;
+    // Stay on the dates being looked at, but not on days that haven't happened.
+    const last = dates[dates.length - 1];
+    const date = selected ?? (last > today ? today : last);
+    if (next === "Day") return showDay(date);
+    setSelected(null);
+    setIsMonth(next === "Month");
+    setOffset(next === "Month" ? monthOffset(date, now) : weekOffset(date, now));
+  };
+
+  const goTo = (next: number) => {
     setOffset(next);
     // Keep the same weekday, but never land on a day that hasn't happened.
     if (selected) {
@@ -130,7 +152,7 @@ export default function Home() {
   );
 
   const heading = selected === null
-    ? offset === 0 ? "This week" : "Week total"
+    ? isMonth ? offset === 0 ? "This month" : "Month total" : offset === 0 ? "This week" : "Week total"
     : selected === today ? "Today" : formatDate(selected, { weekday: "long", month: "short", day: "numeric" });
   const countedDays = totals.filter((seconds) => seconds > 0).length;
 
@@ -144,22 +166,19 @@ export default function Home() {
 
   return (
     <main className="app">
-      <header className="flex items-center justify-between py-3 pl-5 pr-3">
+      <header className="flex items-center justify-between pb-4 pl-6 pr-4 pt-4">
         {view === "settings" ? (
           <button onClick={() => setView("usage")} className="-ml-2 flex items-center gap-1 rounded-lg p-1 pr-2 text-base font-semibold text-ink hover:bg-control">
             <Icon path={ICONS.left} />Settings
           </button>
         ) : (
           <div className="flex rounded-lg bg-control p-0.5 text-[13px]">
-            {([["Day", selected !== null], ["Week", selected === null]] as const).map(([label, active]) => (
+            {["Day", "Week", "Month"].map((label) => (
               <button
                 key={label}
-                aria-pressed={active}
-                onClick={() => {
-                  if (active) return;
-                  setSelected(label === "Week" ? null : offset === 0 ? today : dates[6]);
-                }}
-                className={`rounded-md px-3 py-1 ${active ? "bg-raised font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}
+                aria-pressed={period === label}
+                onClick={() => showPeriod(label)}
+                className={`rounded-md px-3 py-1 ${period === label ? "bg-raised font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}
               >
                 {label}
               </button>
@@ -178,38 +197,55 @@ export default function Home() {
         </div>
       </header>
 
-      {error && <p role="alert" className="mx-5 mb-3 text-[13px] text-danger-text">{error}</p>}
+      {error && <p role="alert" className="mx-6 mb-3 text-[13px] text-danger-text">{error}</p>}
 
       {view === "settings" ? (
         <SettingsView guard={guard} history={history} now={now} onSend={onSend} onImported={reload} />
       ) : (
-        <div className="px-5 pb-4">
-          <div className="flex items-end justify-between">
-            <div>
-              <h1 className="text-[13px] text-muted">{heading}</h1>
-              <p className="text-[34px] font-semibold leading-tight tracking-tight text-ink">{formatDuration(total)}</p>
+        <div className="px-6 pb-6">
+          {pausedUntil > now && (
+            <div className="mb-5 flex items-center justify-between rounded-lg bg-control px-3 py-2 text-[13px] text-ink">
+              {pausedUntil === FOREVER ? "Tracking is paused" : `Tracking is paused until ${formatClock(pausedUntil)}`}
+              <button
+                className="font-medium text-link hover:underline"
+                onClick={() => onSend({ type: "updateSettings", changes: { pausedUntil: 0 } })}
+              >
+                Resume
+              </button>
             </div>
-            <p className="pb-1.5 text-right text-[13px] text-muted">
-              Daily average<br />
-              <span className="tabular-nums text-ink">
-                {formatDuration(countedDays ? totals.reduce((a, b) => a + b, 0) / countedDays : 0)}
-              </span>
-            </p>
-          </div>
+          )}
+          {!isNew && (
+            <>
+              <div className="flex items-end justify-between">
+                <div>
+                  <h1 className="text-[13px] text-muted">{heading}</h1>
+                  <p className="text-[34px] font-semibold leading-tight tracking-tight text-ink">{formatDuration(total)}</p>
+                </div>
+                <p className="pb-1.5 text-right text-[13px] text-muted">
+                  Daily average<br />
+                  <span className="tabular-nums text-ink">
+                    {formatDuration(countedDays ? totals.reduce((a, b) => a + b, 0) / countedDays : 0)}
+                  </span>
+                </p>
+              </div>
 
-          <div className="mb-3 mt-3 flex items-center justify-between">
-            <button className={`${iconButton} -ml-2`} disabled={!hasEarlier} onClick={() => goToWeek(offset - 1)} aria-label="Previous week">
-              <Icon path={ICONS.left} />
-            </button>
-            <span className="text-[13px] text-muted">
-              {formatDate(dates[0], { month: "short", day: "numeric" })} – {formatDate(dates[6], { month: "short", day: "numeric" })}
-            </span>
-            <button className={`${iconButton} -mr-2`} disabled={offset === 0} onClick={() => goToWeek(offset + 1)} aria-label="Next week">
-              <Icon path={ICONS.right} />
-            </button>
-          </div>
+              <div className="mb-4 mt-5 flex items-center justify-between">
+                <button className={`${iconButton} -ml-2`} disabled={!hasEarlier} onClick={() => goTo(offset - 1)} aria-label={isMonth ? "Previous month" : "Previous week"}>
+                  <Icon path={ICONS.left} />
+                </button>
+                <span className="text-[13px] text-muted">
+                  {isMonth
+                    ? formatDate(dates[0], { month: "long", year: "numeric" })
+                    : `${formatDate(dates[0], { month: "short", day: "numeric" })} – ${formatDate(dates[6], { month: "short", day: "numeric" })}`}
+                </span>
+                <button className={`${iconButton} -mr-2`} disabled={offset === 0} onClick={() => goTo(offset + 1)} aria-label={isMonth ? "Next month" : "Next week"}>
+                  <Icon path={ICONS.right} />
+                </button>
+              </div>
 
-          <WeekGraph dates={dates} totals={totals} today={today} selected={selected} onSelect={setSelected} />
+              <UsageGraph dates={dates} totals={totals} today={today} selected={selected} onSelect={showDay} />
+            </>
+          )}
 
           <input
             ref={search}
@@ -217,28 +253,36 @@ export default function Home() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search, or type a website to block"
             aria-label="Search websites, or type one to block"
-            className="mt-4 w-full rounded-lg bg-control px-3 py-2 text-sm text-ink placeholder:text-muted"
+            className={`${isNew ? "mt-1" : "mt-6"} w-full rounded-lg bg-control px-3.5 py-2.5 text-sm text-ink placeholder:text-muted`}
           />
 
           {typedHost && !hosts.includes(typedHost) && (
-            <button
-              onClick={() => onSend({ type: "block", host: typedHost }).then((ok) => { if (ok) setQuery(""); })}
-              className="mt-2 w-full rounded-lg px-3 py-2 text-left text-sm text-link hover:bg-control"
-            >
-              {blocked[typedHost] ? `${typedHost} is already blocked` : `Block ${typedHost}`}
-            </button>
+            <div className="mt-2">
+              {([
+                [blocked[typedHost] ? `${typedHost} is already blocked` : `Block ${typedHost}`, { type: "block", host: typedHost }],
+                [`Limit ${typedHost} to 30 minutes a day`, { type: "setLimit", host: typedHost, minutes: 30 }],
+              ] as [string, Message][]).map(([label, message]) => (
+                <button
+                  key={label}
+                  onClick={() => onSend(message).then((ok) => { if (ok) setQuery(""); })}
+                  className="w-full rounded-lg px-3 py-2 text-left text-sm text-link hover:bg-control"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           )}
 
           {hosts.length > 0 ? (
             <>
-              <div className="mt-3 flex justify-between text-xs text-muted">
+              <div className="mb-1 mt-5 flex justify-between text-xs text-muted">
                 {sortButton("website", "Website")}
                 <span className="flex gap-4">
                   {sortButton("time", "Time")}
                   {sortButton("blocked", "Block")}
                 </span>
               </div>
-              <ul className="mt-1 divide-y divide-line">
+              <ul>
                 {hosts.map((host) => (
                   <SiteRow
                     key={host}
@@ -247,19 +291,22 @@ export default function Home() {
                     share={(usage[host] ?? 0) / busiest}
                     blocked={!!blocked[host]}
                     settings={guard.settings}
+                    isToday={selected === today}
                     now={now}
                     onBlock={() => onSend({ type: "block", host })}
                     onRequestUnblock={() => onSend({ type: "requestUnblock", host })}
                     onCancelUnblock={() => onSend({ type: "cancelUnblock", host })}
                     onConfirmUnblock={() => onSend({ type: "confirmUnblock", host })}
+                    onEndVisit={() => onSend({ type: "endVisit", host })}
+                    onSetLimit={(minutes) => onSend({ type: "setLimit", host, minutes })}
                   />
                 ))}
               </ul>
             </>
           ) : !typedHost && (
-            <p className="py-10 text-center text-sm text-muted">
-              {query ? "No websites match." : "No browsing recorded."}
-            </p>
+            <div className="py-8 text-center text-sm text-muted">
+              {query ? "No websites match." : isNew ? "Websites you visit will show up here." : "No browsing recorded."}
+            </div>
           )}
         </div>
       )}

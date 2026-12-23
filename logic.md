@@ -25,6 +25,9 @@ There is no "end" event to miss, so a lost event costs at most 30 seconds.
   Other subdomains are separate. Blocking uses the same rule.
 - Time is split at local midnight. All work runs through one queue, so writes never interleave.
 
+Pausing stops counting, but blocks stay on and websites with a daily limit are still counted. Otherwise
+pausing would be a way around the limit. For the same reason a limit wins over the left-out list.
+
 ## Storage
 
 Local (this device, kept forever):
@@ -53,7 +56,25 @@ Tabs on a blocked website are sent to `blocked.html`, which returns to the page 
 - Blocking is instant. Unblocking starts a wait (5 minutes by default), then has to be confirmed
   within 10 minutes.
 - A longer wait applies at once. A shorter one applies after the current wait has passed.
-- A lock refuses every unblock until it ends. It can be extended but not shortened.
+- A quick visit opens a blocked website for 2, 5 or 10 minutes without removing the block. It is limited
+  per website per day (3 by default). `visits` in the settings holds the count and the end time, and an
+  alarm closes the website on time.
+- The difficulty decides what `blocked.html` asks for before a visit (`visitSteps` in `core.js`). The
+  wait only runs while the tab is in front. The reason isn't stored.
+
+  | Difficulty | Asks for | Wait |
+  |---|---|---|
+  | Easy | nothing | 10 seconds |
+  | Medium (default) | a reason | 30 seconds times the number of the visit |
+  | Hard | a reason and typing out random letters | 60 seconds times the number of the visit |
+  | Strict | no visits | |
+
+- Stricter visit rules apply at once. Looser ones apply after the current unblock wait has passed.
+- A daily limit closes a website for the rest of the day once today's time, on all devices, reaches it.
+  The time is counted first and limits are checked right after, and an alarm wakes the worker at the
+  moment the limit is due. Lowering a limit applies at once, raising or removing it waits.
+- A lock refuses every unblock and quick visit until it ends, and ends visits already running. It can
+  be extended but not shortened.
 
 Someone can still disable or remove the extension in Chrome. Extensions can't prevent that.
 

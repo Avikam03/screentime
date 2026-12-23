@@ -1,9 +1,11 @@
 import { buildHistory, HEARTBEAT_MS } from "../../public/core.js";
 
-export { formatCountdown, formatDuration } from "../../public/core.js";
+export { formatCountdown, formatDuration, formatLimit } from "../../public/core.js";
 
 export type Day = Record<string, number>;
 export type History = Record<string, Day>;
+
+export type VisitRule = "difficulty" | "visitMin" | "visitsPerDay";
 
 export type Settings = {
   trackMode: "all" | "only";
@@ -14,14 +16,24 @@ export type Settings = {
   pendingDelay: { value: number; at: number } | null;
   lockUntil: number;
   pending: Record<string, number>;
+  difficulty: number;
+  visitMin: number;
+  visitsPerDay: number;
+  pendingVisitRules: Partial<Record<VisitRule, { value: number; at: number }>>;
+  limits: Record<string, number>;
+  pendingLimits: Record<string, { value: number; at: number }>;
+  pausedUntil: number;
+  visits: Record<string, { date: string; used: number; until: number }>;
 };
 
 export type Guard = { blocked: Record<string, boolean>; settings: Settings };
 
 export type Message =
   | { type: "getState" }
-  | { type: "block" | "requestUnblock" | "cancelUnblock" | "confirmUnblock"; host: string }
+  | { type: "block" | "requestUnblock" | "cancelUnblock" | "confirmUnblock" | "endVisit"; host: string }
   | { type: "setDelay"; minutes: number }
+  | { type: "setLimit"; host: string; minutes: number }
+  | { type: "setVisitRule"; rule: VisitRule; value: number }
   | { type: "lock"; until: number }
   | { type: "updateSettings"; changes: Partial<Settings> };
 
@@ -39,6 +51,9 @@ export const importBackup = (backup: unknown): Promise<{ days: number }> =>
 export async function loadHistory(): Promise<History> {
   return buildHistory(await chrome.storage.local.get(null));
 }
+
+// The last date JavaScript can represent.
+export const FOREVER = 8.64e15;
 
 export const refreshMs = HEARTBEAT_MS;
 

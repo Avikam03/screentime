@@ -13,10 +13,59 @@
     <main>
       <img id="icon" width="48" height="48" alt="" />
       <h1 id="title"></h1>
-      <p id="usage"></p>
-      <p id="status" role="status"></p>
-      <button id="close">Close tab</button>
-      <button id="unblock" class="quiet"></button>
+
+      <section data-step="start">
+        <p id="usage"></p>
+        <p id="status" role="status"></p>
+        <button class="primary" data-action="close">Close tab</button>
+        <button id="unblock" class="quiet">Unblock</button>
+        <button id="unlock" class="quiet" data-go="choose">Unlock</button>
+      </section>
+
+      <section data-step="choose" hidden>
+        <button id="visit" class="option">
+          Quick visit
+          <span id="visit-note"></span>
+        </button>
+        <button id="request" class="option">
+          Remove the block
+          <span id="request-note"></span>
+        </button>
+        <button class="quiet" data-go="start">Back</button>
+      </section>
+
+      <section data-step="reason" hidden>
+        <form id="reason-form">
+          <label id="reason-label" for="reason"></label>
+          <input id="reason" autocomplete="off" maxlength="120" />
+          <button id="continue" class="secondary" disabled>Continue</button>
+        </form>
+        <button class="quiet" data-go="start">Never mind</button>
+      </section>
+
+      <section data-step="copy" hidden>
+        <form id="copy-form">
+          <label for="copy">Type this out. You can't paste it.</label>
+          <p id="copy-text" class="copy-text"></p>
+          <input id="copy" autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <button id="copy-continue" class="secondary" disabled>Continue</button>
+        </form>
+        <button class="quiet" data-go="start">Never mind</button>
+      </section>
+
+      <section data-step="wait" hidden>
+        <p class="reason"></p>
+        <p id="countdown" class="countdown" role="timer"></p>
+        <p>The timer stops if you leave this tab.</p>
+        <button class="quiet" data-go="start">Never mind</button>
+      </section>
+
+      <section data-step="confirm" hidden>
+        <p class="reason"></p>
+        <p>Still need it?</p>
+        <button class="primary" data-action="close">No, close tab</button>
+        <button id="open" class="quiet"></button>
+      </section>
     </main>
   </body>
 </html>

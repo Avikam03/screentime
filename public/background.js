@@ -2,6 +2,7 @@ import {
   HEARTBEAT_MS,
   UNBLOCK_WINDOW_MS,
   blockHost,
+  buildHistory,
   cancelUnblock,
   cleanBlocked,
   cleanDay,
@@ -10,18 +11,26 @@ import {
   creditEnd,
   dateKey,
   dayStorageKey,
+  endVisit,
   hostFromInput,
+  hasRules,
   hostFromUrl,
+  isClosed,
+  isCounted,
   isObject,
+  isVisiting,
   lockBlocks,
   mergeBackup,
   migrateLegacyWeek,
   remoteStorageKey,
   requestUnblock,
+  secondsLeft,
+  setLimit,
   setUnblockDelay,
+  setVisitRule,
   settleSettings,
-  shouldTrack,
   splitByDay,
+  startVisit,
 } from './core.js';
 
 // How tracking works: a session only remembers which site was in front and when
@@ -30,6 +39,7 @@ import {
 
 const DEBUG = false;
 const HEARTBEAT_ALARM = 'heartbeat';
+const DEADLINE_ALARM = 'deadline'; // a visit ends or a limit is reached
 const IDLE_SECONDS = 120;
 const STREAK_RESET_MS = 5 * 60 * 1000;
 const PUBLISH_INTERVAL_MS = 2 * 60 * 1000;
@@ -146,24 +156,31 @@ async function getActiveTab() {
 
 async function tick() {
   const now = Date.now();
-  const guard = await readGuard(now);
-  await enforceBlocks(guard);
-
   const { session, streak } = await memory.get(['session', 'streak']);
+  const end = session?.host ? creditEnd(session.lastAt, now) : 0;
+  const counted = end > session?.lastAt;
+  if (counted) {
+    // Cleared before counting: if the worker dies in between we lose a few
+    // seconds instead of counting them twice.
+    await memory.set({ session: null });
+    // Blocks still have to be enforced if this fails.
+    await credit(session.host, session.lastAt, end)
+      .catch((error) => console.warn('ScreenTime: could not save time', error));
+  }
+
+  // Read after counting, so a limit takes effect the moment it is reached.
+  const guard = await readGuard(now);
+  await enforceBlocks(guard, now);
+
   const tab = await getActiveTab();
   const host = hostFromUrl(tab?.url);
-  const tracked = shouldTrack(host, guard.settings) && !guard.blocked[host];
-
-  // Saved before counting: if the worker dies in between we lose a few seconds
-  // instead of counting them twice.
+  const tracked = isCounted(host, guard.settings, now) && !isClosed(guard, host, now);
   await memory.set({ session: tracked ? { host, lastAt: now } : null });
 
-  if (session?.host) {
-    const end = creditEnd(session.lastAt, now);
-    if (end > session.lastAt) {
-      await credit(session.host, session.lastAt, end);
-      await updateStreak(streak, session.lastAt, end, guard.settings);
-    }
+  await scheduleDeadline(guard, tracked ? host : null, now);
+  await showCountdown(guard, host, now);
+  if (counted && guard.settings.pausedUntil <= now) {
+    await updateStreak(streak, session.lastAt, end, guard.settings);
   }
   await publish(now).catch((error) => log('publish failed', error));
 }
@@ -204,7 +221,10 @@ async function remind(minutes) {
 
 async function readGuard(now) {
   const stored = await sync.get([BLOCKED, SETTINGS]);
+  const today = dateKey(now);
+  const usage = await local.get([dayStorageKey(today), remoteStorageKey(today)]);
   return {
+    spent: buildHistory(usage)[today] || {},
     blocked: cleanBlocked(stored[BLOCKED]),
     settings: settleSettings(stored[SETTINGS], now),
   };
@@ -214,12 +234,12 @@ async function writeGuard(guard) {
   await sync.set({ [BLOCKED]: guard.blocked, [SETTINGS]: guard.settings });
 }
 
-async function enforceBlocks({ blocked }) {
-  if (Object.keys(blocked).length === 0) return;
+async function enforceBlocks(guard, now) {
+  if (!hasRules(guard)) return;
   const tabs = await chrome.tabs.query({});
   await Promise.all(tabs.map(async (tab) => {
     const url = tab.pendingUrl || tab.url;
-    if (!blocked[hostFromUrl(url)]) return;
+    if (!isClosed(guard, hostFromUrl(url), now)) return;
     const page = chrome.runtime.getURL(`blocked.html#${encodeURIComponent(url)}`);
     try {
       await chrome.tabs.update(tab.id, { url: page });
@@ -228,6 +248,27 @@ async function enforceBlocks({ blocked }) {
       await chrome.tabs.remove(tab.id).catch(() => {});
     }
   }));
+}
+
+/** Wakes the worker when a site has to close, rather than up to 30s later. */
+async function scheduleDeadline(guard, host, now) {
+  const ends = Object.values(guard.settings.visits).map(({ until }) => until).filter((until) => until > now);
+  const left = host ? secondsLeft(guard, host) : Infinity;
+  if (left > 0 && left < Infinity) ends.push(now + left * 1000);
+  const when = ends.length ? Math.min(...ends) : null;
+  const alarm = await chrome.alarms.get(DEADLINE_ALARM);
+  // Chrome may push back an alarm set less than 30s ahead, so never set it twice.
+  if (alarm && when && Math.abs(alarm.scheduledTime - when) < 1000) return;
+  if (when) await chrome.alarms.create(DEADLINE_ALARM, { when });
+  else if (alarm) await chrome.alarms.clear(DEADLINE_ALARM);
+}
+
+/** Shows the minutes left on the toolbar icon while a visited site is in front. */
+async function showCountdown({ settings }, host, now) {
+  const visiting = isVisiting(settings, host, now);
+  const text = visiting ? `${Math.ceil((settings.visits[host].until - now) / 60000)}m` : '';
+  await chrome.action.setBadgeText({ text });
+  if (visiting) await chrome.action.setBadgeBackgroundColor({ color: '#dc3b34' });
 }
 
 // ---------- Other devices ----------
@@ -294,7 +335,8 @@ async function pruneStaleDevices() {
 
 // ---------- Messages from the popup and blocked page ----------
 
-const PLAIN_SETTINGS = ['trackMode', 'ignored', 'only', 'reminderMin'];
+const PLAIN_SETTINGS = ['trackMode', 'ignored', 'only', 'reminderMin', 'pausedUntil'];
+const VISIT_RULES = ['difficulty', 'visitMin', 'visitsPerDay'];
 
 const actions = {
   getState: (guard) => guard,
@@ -306,6 +348,17 @@ const actions = {
   requestUnblock: (guard, { host }, now) => requestUnblock(guard, host, now),
   cancelUnblock: (guard, { host }) => cancelUnblock(guard, host),
   confirmUnblock: (guard, { host }, now) => confirmUnblock(guard, host, now),
+  startVisit: (guard, { host }, now) => startVisit(guard, host, now),
+  endVisit: (guard, { host }) => endVisit(guard, host),
+  setVisitRule: (guard, { rule, value }, now) => {
+    if (!VISIT_RULES.includes(rule)) throw new Error(`Unknown rule: ${rule}`);
+    return setVisitRule(guard, rule, value, now);
+  },
+  setLimit: (guard, { host, minutes }, now) => {
+    const clean = hostFromInput(host) || hostFromUrl(`http://${host}`);
+    if (!clean) throw new Error("That doesn't look like a website.");
+    return setLimit(guard, clean, minutes, now);
+  },
   setDelay: (guard, { minutes }, now) => setUnblockDelay(guard, minutes, now),
   lock: (guard, { until }, now) => lockBlocks(guard, until, now),
   updateSettings: (guard, { changes }) => ({
@@ -352,7 +405,7 @@ chrome.runtime.onStartup.addListener(() => {
   queueTick();
 });
 chrome.alarms.onAlarm.addListener(({ name }) => {
-  if (name === HEARTBEAT_ALARM) queueTick();
+  if (name === HEARTBEAT_ALARM || name === DEADLINE_ALARM) queueTick();
   else chrome.alarms.clear(name); // weeklyReset from older versions
 });
 chrome.idle.onStateChanged.addListener(queueTick);

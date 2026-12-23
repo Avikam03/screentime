@@ -1,8 +1,9 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { buildBackup, buildCsv, dateKey, hostFromInput } from "../../public/core.js";
+import { buildBackup, buildCsv, dateKey, EASY, HARD, hostFromInput, MEDIUM, STRICT } from "../../public/core.js";
 import {
-  download, formatClock, formatCountdown, Guard, History, importBackup, Message,
+  download, FOREVER, formatClock, formatCountdown, Guard, History, importBackup, Message,
 } from "../lib/client";
+import { LIMITS, PendingChange, Select } from "./controls";
 
 type Props = {
   guard: Guard;
@@ -15,6 +16,17 @@ type Props = {
 const DELAYS = [
   [0, "No wait"], [1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [60, "1 hour"], [1440, "24 hours"],
 ] as const;
+const DIFFICULTIES = [
+  [EASY, "Easy", "Wait 10 seconds."],
+  [MEDIUM, "Medium", "Say what you need, then wait 30 seconds. Each visit that day waits longer."],
+  [HARD, "Hard", "Also type out 30 random letters, and wait twice as long."],
+  [STRICT, "Strict", "No visits. The only way in is to remove the block."],
+] as const;
+const DIFFICULTY_NAMES = DIFFICULTIES.map(([level, name]) => [level, name] as const);
+const VISIT_LENGTHS = [
+  [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"],
+] as const;
+const VISIT_LIMITS = [[1, "1"], [2, "2"], [3, "3"], [5, "5"], [10, "10"]] as const;
 const REMINDERS = [
   [0, "Off"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"],
 ] as const;
@@ -23,31 +35,11 @@ const button = "rounded-lg bg-control px-3 py-1.5 text-[13px] text-ink hover:bg-
 
 function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
-    <section className="border-t border-line py-4 first:border-0 first:pt-1">
+    <section className="border-t border-line py-6 first:border-0 first:pt-1">
       <h2 className="text-sm font-semibold text-ink">{title}</h2>
       {note && <p className="mt-1 text-[13px] leading-snug text-muted">{note}</p>}
       <div className="mt-3">{children}</div>
     </section>
-  );
-}
-
-function Select({ label, value, options, onChange }: {
-  label: string;
-  value: number;
-  options: readonly (readonly [number, string])[];
-  onChange: (value: number) => void;
-}) {
-  return (
-    <label className="flex items-center justify-between gap-3 text-[13px] text-ink">
-      {label}
-      <select
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="rounded-lg border-r-8 border-transparent bg-control py-1.5 pl-3 text-[13px] text-ink"
-      >
-        {options.map(([option, text]) => <option key={option} value={option}>{text}</option>)}
-      </select>
-    </label>
   );
 }
 
@@ -121,6 +113,8 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
     if (reminderMin > 0 && !canNotify) askToNotify();
   };
 
+  const pauseUntil = (pausedUntil: number) => onSend({ type: "updateSettings", changes: { pausedUntil } });
+
   const today = dateKey(now);
 
   const exportBackup = async () => {
@@ -148,23 +142,78 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
   };
 
   return (
-    <div className="px-5 pb-4">
-      <Section title="Unblocking" note="Turning a block off starts a wait. After it, you have 10 minutes to confirm.">
-        <Select
-          label="Wait before unblocking"
-          value={settings.unblockDelayMin}
-          options={DELAYS}
-          onChange={(minutes) => onSend({ type: "setDelay", minutes })}
-        />
-        {settings.pendingDelay && (
-          <p className="mt-2 text-[13px] tabular-nums text-muted">
-            Changes to {DELAYS.find(([value]) => value === settings.pendingDelay!.value)?.[1].toLowerCase()} in{" "}
-            {formatCountdown(settings.pendingDelay.at - now)}
-          </p>
+    <div className="px-6 pb-6">
+      <Section title="Difficulty" note="How hard it is to open a blocked website for a few minutes.">
+        <div role="radiogroup" aria-label="Difficulty" className="space-y-1.5">
+          {DIFFICULTIES.map(([level, name, note]) => (
+            <button
+              key={level}
+              role="radio"
+              aria-checked={settings.difficulty === level}
+              onClick={() => onSend({ type: "setVisitRule", rule: "difficulty", value: level })}
+              className={`block w-full rounded-lg px-3 py-2 text-left text-[13px] ${settings.difficulty === level
+                ? "bg-control ring-1 ring-inset ring-accent"
+                : "hover:bg-control"}`}
+            >
+              <span className="font-medium text-ink">{name}</span>
+              <span className="mt-0.5 block leading-snug text-muted">{note}</span>
+            </button>
+          ))}
+        </div>
+        <PendingChange change={settings.pendingVisitRules.difficulty} options={DIFFICULTY_NAMES} now={now} />
+        <div className="mt-4 space-y-2">
+          {settings.difficulty !== STRICT && (
+            <>
+              <Select
+                label="Open it for"
+                value={settings.visitMin}
+                options={VISIT_LENGTHS}
+                onChange={(value) => onSend({ type: "setVisitRule", rule: "visitMin", value })}
+              />
+              <PendingChange change={settings.pendingVisitRules.visitMin} options={VISIT_LENGTHS} now={now} />
+              <Select
+                label="Visits a day for each website"
+                value={settings.visitsPerDay}
+                options={VISIT_LIMITS}
+                onChange={(value) => onSend({ type: "setVisitRule", rule: "visitsPerDay", value })}
+              />
+              <PendingChange change={settings.pendingVisitRules.visitsPerDay} options={VISIT_LIMITS} now={now} />
+            </>
+          )}
+          <Select
+            label="Wait before removing a block"
+            value={settings.unblockDelayMin}
+            options={DELAYS}
+            onChange={(minutes) => onSend({ type: "setDelay", minutes })}
+          />
+          <PendingChange change={settings.pendingDelay} options={DELAYS} now={now} />
+        </div>
+        {settings.unblockDelayMin > 0 && (
+          <p className="mt-3 text-[13px] leading-snug text-muted">Making any of this easier takes the same wait.</p>
         )}
       </Section>
 
-      <Section title="Lock blocks" note="Nothing can be unblocked until the time is up.">
+      <Section
+        title="Daily limits"
+        note="A website is blocked for the rest of the day once you reach its limit. Set one from the arrow next to a website."
+      >
+        <div className="space-y-2">
+          {Object.entries(settings.limits).map(([host, minutes]) => (
+            <div key={host}>
+              <Select
+                label={host}
+                value={minutes}
+                options={LIMITS}
+                onChange={(value) => onSend({ type: "setLimit", host, minutes: value })}
+              />
+              <PendingChange change={settings.pendingLimits[host]} options={LIMITS} now={now} />
+            </div>
+          ))}
+          {Object.keys(settings.limits).length === 0 && <p className="text-[13px] text-muted">No limits yet.</p>}
+        </div>
+      </Section>
+
+      <Section title="Lock blocks" note="No unblocking and no quick visits until the time is up.">
         <Lock until={settings.lockUntil} now={now} onLock={(until) => onSend({ type: "lock", until })} />
       </Section>
 
@@ -180,6 +229,21 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
             Chrome needs your permission to show reminders.{" "}
             <button className="font-medium text-link hover:underline" onClick={askToNotify}>Allow</button>
           </p>
+        )}
+      </Section>
+
+      <Section title="Pause tracking" note="Blocks stay on, and websites with a daily limit still count.">
+        {settings.pausedUntil > now ? (
+          <div className="flex items-center justify-between text-[13px] text-ink">
+            {settings.pausedUntil === FOREVER ? "Paused" : `Paused until ${formatClock(settings.pausedUntil)}`}
+            <button className={button} onClick={() => pauseUntil(0)}>Resume</button>
+          </div>
+        ) : (
+          <div className="flex gap-2">
+            <button className={button} onClick={() => pauseUntil(now + 3600_000)}>1 hour</button>
+            <button className={button} onClick={() => pauseUntil(new Date(now).setHours(24, 0, 0, 0))}>Rest of today</button>
+            <button className={button} onClick={() => pauseUntil(FOREVER)}>Until I resume</button>
+          </div>
         )}
       </Section>
 

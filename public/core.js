@@ -11,6 +11,19 @@ const DAY_SECONDS = 24 * 60 * 60;
 const DAY_PREFIX = 'day_';
 const REMOTE_PREFIX = 'remote_';
 
+// How hard it is to open a blocked site for a few minutes. `steps` is what the
+// blocked page asks for, `wait` is in seconds. Higher is harder.
+export const EASY = 1;
+export const MEDIUM = 2;
+export const HARD = 3;
+export const STRICT = 4;
+const VISIT_LEVELS = {
+  [EASY]: { steps: ['wait'], wait: 10, grows: false },
+  [MEDIUM]: { steps: ['reason', 'wait'], wait: 30, grows: true },
+  [HARD]: { steps: ['reason', 'copy', 'wait'], wait: 60, grows: true },
+  [STRICT]: null, // no visits
+};
+
 export const DEFAULT_SETTINGS = {
   trackMode: 'all', // 'all' = everything except `ignored`, 'only' = just `only`
   ignored: [],
@@ -20,6 +33,14 @@ export const DEFAULT_SETTINGS = {
   pendingDelay: null, // { value, at } while a shorter delay waits to apply
   lockUntil: 0,
   pending: {}, // host -> timestamp when the unblock can be confirmed
+  difficulty: MEDIUM,
+  visitMin: 5, // how long a quick visit opens a blocked site
+  visitsPerDay: 3, // per site
+  pendingVisitRules: {}, // difficulty/visitMin/visitsPerDay -> { value, at } while a looser rule waits
+  visits: {}, // host -> { date, used, until }
+  limits: {}, // host -> minutes a day
+  pendingLimits: {}, // host -> { value, at } while a looser limit waits, value 0 = none
+  pausedUntil: 0,
 };
 
 export function isObject(value) {
@@ -52,6 +73,13 @@ export function hostFromInput(text) {
   return host && /\.[a-z0-9-]{2,}$/i.test(host) ? host : null;
 }
 
+/** Pausing skips sites with a limit, or it would be a way around the limit. */
+export function isCounted(host, settings, now) {
+  if (!host) return false;
+  if (settings.limits[host]) return true;
+  return settings.pausedUntil <= now && shouldTrack(host, settings);
+}
+
 export function shouldTrack(host, settings) {
   if (!host) return false;
   return settings.trackMode === 'only'
@@ -73,6 +101,31 @@ export function weekDates(offset = 0, now = Date.now()) {
   const sunday = d.getDate() - d.getDay() + offset * 7;
   return Array.from({ length: 7 }, (_, i) =>
     dateKey(new Date(d.getFullYear(), d.getMonth(), sunday + i)));
+}
+
+const dayStart = (key) => {
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(year, month - 1, day);
+};
+
+export function monthDates(offset = 0, now = Date.now()) {
+  const d = new Date(now);
+  const days = new Date(d.getFullYear(), d.getMonth() + offset + 1, 0).getDate();
+  return Array.from({ length: days }, (_, i) =>
+    dateKey(new Date(d.getFullYear(), d.getMonth() + offset, i + 1)));
+}
+
+/** How many weeks away from this one a date is. 0 = this week, -1 = last week. */
+export function weekOffset(key, now = Date.now()) {
+  const sunday = dayStart(weekDates(0, now)[0]);
+  const days = Math.round((dayStart(key) - sunday) / (DAY_SECONDS * 1000));
+  return Math.floor(days / 7);
+}
+
+export function monthOffset(key, now = Date.now()) {
+  const d = new Date(now);
+  const day = dayStart(key);
+  return (day.getFullYear() - d.getFullYear()) * 12 + day.getMonth() - d.getMonth();
 }
 
 /** Splits [from, to) at local midnights into { date, seconds } chunks. */
@@ -184,6 +237,10 @@ export function formatDuration(seconds) {
   return minutes > 0 ? `${minutes}m` : `${Math.floor(seconds)}s`;
 }
 
+export function formatLimit(minutes) {
+  return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+}
+
 export function formatCountdown(ms) {
   const total = Math.max(0, Math.ceil(ms / 1000));
   const pad = (n) => String(n).padStart(2, '0');
@@ -256,7 +313,8 @@ export function buildCsv(history) {
 }
 
 // ---------- Blocking ----------
-// Guard = { blocked: { host: true }, settings }. These functions never mutate.
+// Guard = { blocked: { host: true }, settings, spent: today's { host: seconds } }.
+// These functions never mutate.
 
 export function cleanBlocked(raw) {
   const blocked = {};
@@ -268,7 +326,7 @@ export function cleanBlocked(raw) {
   return blocked;
 }
 
-/** Fills defaults, applies a delay change that is due, drops stale requests. */
+/** Fills defaults, applies changes that are due, drops stale requests and visits. */
 export function settleSettings(raw, now) {
   const settings = { ...DEFAULT_SETTINGS, ...(isObject(raw) ? raw : {}) };
   if (settings.pendingDelay && settings.pendingDelay.at <= now) {
@@ -277,8 +335,28 @@ export function settleSettings(raw, now) {
   }
   settings.pending = Object.fromEntries(
     Object.entries(settings.pending || {}).filter(([, at]) => now < at + UNBLOCK_WINDOW_MS));
+  settings.pendingVisitRules = { ...settings.pendingVisitRules };
+  for (const [rule, { value, at }] of Object.entries(settings.pendingVisitRules)) {
+    if (at > now) continue;
+    settings[rule] = value;
+    delete settings.pendingVisitRules[rule];
+  }
+  settings.limits = { ...settings.limits };
+  settings.pendingLimits = { ...settings.pendingLimits };
+  for (const [host, { value, at }] of Object.entries(settings.pendingLimits)) {
+    if (at > now) continue;
+    if (value > 0) settings.limits[host] = value;
+    else delete settings.limits[host];
+    delete settings.pendingLimits[host];
+  }
+  const today = dateKey(now);
+  settings.visits = Object.fromEntries(
+    Object.entries(settings.visits || {}).filter(([, v]) => v.date === today || v.until > now));
   return settings;
 }
+
+export const hasRules = ({ blocked, settings }) =>
+  Object.keys(blocked).length > 0 || Object.keys(settings.limits).length > 0;
 
 export const isLocked = (settings, now) => settings.lockUntil > now;
 
@@ -290,6 +368,7 @@ function withoutPending(settings, host) {
 
 export function blockHost(guard, host) {
   return {
+    ...guard,
     blocked: { ...guard.blocked, [host]: true },
     settings: withoutPending(guard.settings, host),
   };
@@ -298,7 +377,95 @@ export function blockHost(guard, host) {
 function removeBlock(guard, host) {
   const blocked = { ...guard.blocked };
   delete blocked[host];
-  return { blocked, settings: withoutPending(guard.settings, host) };
+  // Otherwise blocking the site again right away would leave it open.
+  const { settings } = endVisit(guard, host);
+  return { ...guard, blocked, settings: withoutPending(settings, host) };
+}
+
+// A quick visit opens a blocked site for a few minutes without removing the
+// block. The blocked page asks for a reason and makes you wait a moment first.
+
+export function visitsLeft(settings, host, now) {
+  if (settings.difficulty === STRICT) return 0;
+  const visit = settings.visits[host];
+  const used = visit?.date === dateKey(now) ? visit.used : 0;
+  return Math.max(0, settings.visitsPerDay - used);
+}
+
+/** What the blocked page asks for before a visit, in order. */
+export const visitSteps = (settings) => VISIT_LEVELS[settings.difficulty]?.steps ?? [];
+
+/** Seconds to sit through before a visit. Unless it's easy, every visit that day takes longer. */
+export function visitWait(settings, host, now) {
+  const { wait, grows } = VISIT_LEVELS[settings.difficulty];
+  return grows ? wait * (settings.visitsPerDay - visitsLeft(settings, host, now) + 1) : wait;
+}
+
+export const isVisiting = (settings, host, now) => (settings.visits[host]?.until || 0) > now;
+
+export function secondsLeft({ settings, spent }, host) {
+  const minutes = settings.limits[host];
+  return minutes ? minutes * 60 - (spent?.[host] || 0) : Infinity;
+}
+
+// Half a second of slack, so an alarm set for the exact moment isn't too early.
+export const isLimitReached = (guard, host) => secondsLeft(guard, host) < 0.5;
+
+/** Whether the site is closed right now, as opposed to merely on the block list. */
+export const isClosed = (guard, host, now) =>
+  (!!guard.blocked[host] || isLimitReached(guard, host)) && !isVisiting(guard.settings, host, now);
+
+export function startVisit(guard, host, now) {
+  const { settings } = guard;
+  if (!isClosed(guard, host, now)) return guard;
+  if (isLocked(settings, now)) throw new Error('Blocks are locked right now.');
+  if (settings.difficulty === STRICT) throw new Error('Quick visits are turned off.');
+  const left = visitsLeft(settings, host, now);
+  if (left <= 0) throw new Error('No quick visits left today.');
+  const visit = {
+    date: dateKey(now),
+    used: settings.visitsPerDay - left + 1,
+    until: now + settings.visitMin * 60 * 1000,
+  };
+  return { ...guard, settings: { ...settings, visits: { ...settings.visits, [host]: visit } } };
+}
+
+/** Closes the site early. The visit still counts towards the day. */
+export function endVisit(guard, host) {
+  const { settings } = guard;
+  const visit = settings.visits[host];
+  if (!visit) return guard;
+  return { ...guard, settings: { ...settings, visits: { ...settings.visits, [host]: { ...visit, until: 0 } } } };
+}
+
+/** Stricter visit rules apply at once. Looser ones sit out the unblock wait. */
+export function setVisitRule(guard, rule, value, now) {
+  const { settings } = guard;
+  const pendingVisitRules = { ...settings.pendingVisitRules };
+  delete pendingVisitRules[rule];
+  const isStricter = rule === 'difficulty' ? value >= settings[rule] : value <= settings[rule];
+  if (isStricter || settings.unblockDelayMin <= 0 || !hasRules(guard)) {
+    return { ...guard, settings: { ...settings, [rule]: value, pendingVisitRules } };
+  }
+  if (isLocked(settings, now)) throw new Error('Blocks are locked right now.');
+  pendingVisitRules[rule] = { value, at: now + settings.unblockDelayMin * 60 * 1000 };
+  return { ...guard, settings: { ...settings, pendingVisitRules } };
+}
+
+/** Minutes a day, 0 for no limit. Like visits, only a looser limit has to wait. */
+export function setLimit(guard, host, minutes, now) {
+  const { settings } = guard;
+  const current = settings.limits[host] || Infinity;
+  const pendingLimits = { ...settings.pendingLimits };
+  delete pendingLimits[host];
+  if ((minutes || Infinity) <= current || settings.unblockDelayMin <= 0) {
+    const limits = { ...settings.limits, [host]: minutes };
+    if (!minutes) delete limits[host];
+    return { ...guard, settings: { ...settings, limits, pendingLimits } };
+  }
+  if (isLocked(settings, now)) throw new Error('Blocks are locked right now.');
+  pendingLimits[host] = { value: minutes, at: now + settings.unblockDelayMin * 60 * 1000 };
+  return { ...guard, settings: { ...settings, pendingLimits } };
 }
 
 export function requestUnblock(guard, host, now) {
@@ -308,7 +475,7 @@ export function requestUnblock(guard, host, now) {
   if (settings.unblockDelayMin <= 0) return removeBlock(guard, host);
   if (settings.pending[host]) return guard;
   const readyAt = now + settings.unblockDelayMin * 60 * 1000;
-  return { blocked, settings: { ...settings, pending: { ...settings.pending, [host]: readyAt } } };
+  return { ...guard, settings: { ...settings, pending: { ...settings.pending, [host]: readyAt } } };
 }
 
 export function cancelUnblock(guard, host) {
@@ -324,19 +491,26 @@ export function confirmUnblock(guard, host, now) {
 
 /** Longer waits apply at once. Shorter ones have to sit out the current wait. */
 export function setUnblockDelay(guard, minutes, now) {
-  const { settings, blocked } = guard;
+  const { settings } = guard;
   const current = settings.unblockDelayMin;
-  if (minutes >= current || Object.keys(blocked).length === 0) {
-    return { blocked, settings: { ...settings, unblockDelayMin: minutes, pendingDelay: null } };
+  if (minutes >= current || !hasRules(guard)) {
+    return { ...guard, settings: { ...settings, unblockDelayMin: minutes, pendingDelay: null } };
   }
   if (isLocked(settings, now)) throw new Error('Blocks are locked right now.');
   const pendingDelay = { value: minutes, at: now + current * 60 * 1000 };
-  return { blocked, settings: { ...settings, pendingDelay } };
+  return { ...guard, settings: { ...settings, pendingDelay } };
 }
 
-/** A lock can be extended but never shortened, and it voids pending unblocks. */
+/** A lock can be extended but never shortened. It voids anything pending and ends visits. */
 export function lockBlocks(guard, until, now) {
-  const { settings, blocked } = guard;
+  const { settings } = guard;
   const lockUntil = Math.max(settings.lockUntil, Math.min(until, now + DAY_SECONDS * 1000));
-  return { blocked, settings: { ...settings, lockUntil, pending: {}, pendingDelay: null } };
+  const visits = Object.fromEntries(
+    Object.entries(settings.visits).map(([host, visit]) => [host, { ...visit, until: 0 }]));
+  return {
+    ...guard,
+    settings: {
+      ...settings, lockUntil, visits, pending: {}, pendingDelay: null, pendingVisitRules: {}, pendingLimits: {},
+    },
+  };
 }
