@@ -17,15 +17,18 @@ import {
   hostFromUrl,
   isClosed,
   isCounted,
+  isLocked,
+  lockBlocks,
   isObject,
   isVisiting,
-  lockBlocks,
   mergeBackup,
   migrateLegacyWeek,
+  nextScheduleStart,
   remoteStorageKey,
   requestUnblock,
   secondsLeft,
   setLimit,
+  setSchedule,
   setUnblockDelay,
   setVisitRule,
   settleSettings,
@@ -39,7 +42,7 @@ import {
 
 const DEBUG = false;
 const HEARTBEAT_ALARM = 'heartbeat';
-const DEADLINE_ALARM = 'deadline'; // a visit ends or a limit is reached
+const DEADLINE_ALARM = 'deadline'; // something is about to close or open
 const IDLE_SECONDS = 120;
 const STREAK_RESET_MS = 5 * 60 * 1000;
 const PUBLISH_INTERVAL_MS = 2 * 60 * 1000;
@@ -49,6 +52,7 @@ const BLOCKED = 'limitify_blocked'; // sync; name kept so existing blocks surviv
 const SETTINGS = 'screentime_settings'; // sync
 const MACHINE_ID = 'screentime_machine_id'; // local
 const SCHEMA = 'screentime_schema'; // local
+const ATTEMPTS = 'screentime_attempts'; // local: { date, counts: { host: times } }
 const SLOT_PREFIX = 'u2_'; // sync: u2_<machine>_<weekday> = { d: date, s: sites }
 
 const { local, sync, session: memory } = chrome.storage;
@@ -56,6 +60,7 @@ const { local, sync, session: memory } = chrome.storage;
 let machineId = null;
 let ready = null;
 let queue = Promise.resolve();
+const navigated = new Set(); // tabs that went to a new address since the last tick
 
 function log(...args) {
   if (DEBUG) console.log(new Date().toLocaleTimeString(), ...args);
@@ -235,11 +240,17 @@ async function writeGuard(guard) {
 }
 
 async function enforceBlocks(guard, now) {
-  if (!hasRules(guard)) return;
   const tabs = await chrome.tabs.query({});
-  await Promise.all(tabs.map(async (tab) => {
-    const url = tab.pendingUrl || tab.url;
-    if (!isClosed(guard, hostFromUrl(url), now)) return;
+  const opening = new Set(navigated);
+  navigated.clear();
+  if (!hasRules(guard)) return;
+
+  const closing = tabs.map((tab) => ({ tab, url: tab.pendingUrl || tab.url }))
+    .filter(({ url }) => isClosed(guard, hostFromUrl(url), now));
+  // Tabs that were already open when a block began aren't attempts.
+  await countAttempts(closing.filter(({ tab }) => tab.pendingUrl || opening.has(tab.id))
+    .map(({ url }) => hostFromUrl(url)), now);
+  await Promise.all(closing.map(async ({ tab, url }) => {
     const page = chrome.runtime.getURL(`blocked.html#${encodeURIComponent(url)}`);
     try {
       await chrome.tabs.update(tab.id, { url: page });
@@ -250,9 +261,21 @@ async function enforceBlocks(guard, now) {
   }));
 }
 
+async function countAttempts(hosts, now) {
+  if (hosts.length === 0) return;
+  const date = dateKey(now);
+  const { [ATTEMPTS]: stored } = await local.get(ATTEMPTS);
+  const counts = stored?.date === date ? stored.counts : {};
+  for (const host of hosts) counts[host] = (counts[host] || 0) + 1;
+  await local.set({ [ATTEMPTS]: { date, counts } });
+}
+
 /** Wakes the worker when a site has to close, rather than up to 30s later. */
 async function scheduleDeadline(guard, host, now) {
-  const ends = Object.values(guard.settings.visits).map(({ until }) => until).filter((until) => until > now);
+  const { visits, lockUntil } = guard.settings;
+  const ends = [...Object.values(visits).map(({ until }) => until), lockUntil].filter((until) => until > now);
+  const nextStart = nextScheduleStart(guard.settings, now);
+  if (nextStart < Infinity) ends.push(nextStart);
   const left = host ? secondsLeft(guard, host) : Infinity;
   if (left > 0 && left < Infinity) ends.push(now + left * 1000);
   const when = ends.length ? Math.min(...ends) : null;
@@ -263,12 +286,14 @@ async function scheduleDeadline(guard, host, now) {
   else if (alarm) await chrome.alarms.clear(DEADLINE_ALARM);
 }
 
-/** Shows the minutes left on the toolbar icon while a visited site is in front. */
+/** Shows the time left on the toolbar icon, for a lock or the visited site in front. */
 async function showCountdown({ settings }, host, now) {
-  const visiting = isVisiting(settings, host, now);
-  const text = visiting ? `${Math.ceil((settings.visits[host].until - now) / 60000)}m` : '';
+  const locked = isLocked(settings, now);
+  const until = locked ? settings.lockUntil : isVisiting(settings, host, now) ? settings.visits[host].until : now;
+  const minutes = Math.ceil((until - now) / 60000);
+  const text = minutes > 99 ? `${Math.round(minutes / 60)}h` : minutes > 0 ? `${minutes}m` : '';
   await chrome.action.setBadgeText({ text });
-  if (visiting) await chrome.action.setBadgeBackgroundColor({ color: '#dc3b34' });
+  if (text) await chrome.action.setBadgeBackgroundColor({ color: locked ? '#3b82f7' : '#dc3b34' });
 }
 
 // ---------- Other devices ----------
@@ -338,6 +363,20 @@ async function pruneStaleDevices() {
 const PLAIN_SETTINGS = ['trackMode', 'ignored', 'only', 'reminderMin', 'pausedUntil'];
 const VISIT_RULES = ['difficulty', 'visitMin', 'visitsPerDay'];
 
+const isTime = (minutes) => Number.isInteger(minutes) && minutes >= 0 && minutes < 24 * 60;
+
+function cleanHosts(hosts) {
+  return [...new Set(hosts.map((host) => hostFromUrl(`http://${host}`)).filter(Boolean))];
+}
+
+function cleanSchedule({ hosts, days, start, end }) {
+  const schedule = { hosts: cleanHosts(hosts), days: days.filter((day) => day >= 0 && day <= 6), start, end };
+  if (schedule.hosts.length === 0) throw new Error('Add at least one website.');
+  if (schedule.days.length === 0) throw new Error('Pick at least one day.');
+  if (!isTime(start) || !isTime(end)) throw new Error('Pick a start and end time.');
+  return schedule;
+}
+
 const actions = {
   getState: (guard) => guard,
   block: (guard, { host }) => {
@@ -361,6 +400,8 @@ const actions = {
   },
   setDelay: (guard, { minutes }, now) => setUnblockDelay(guard, minutes, now),
   lock: (guard, { until }, now) => lockBlocks(guard, until, now),
+  setSchedule: (guard, { id, schedule }, now) =>
+    setSchedule(guard, id, schedule && cleanSchedule(schedule), now),
   updateSettings: (guard, { changes }) => ({
     ...guard,
     settings: {
@@ -384,7 +425,12 @@ async function handleMessage(message) {
   const after = action(before, message, now);
   if (after !== before) await writeGuard(after);
   await tick();
-  return { ...after, unblockWindowMs: UNBLOCK_WINDOW_MS };
+  const { [ATTEMPTS]: attempts } = await local.get(ATTEMPTS);
+  return {
+    ...after,
+    attempts: attempts?.date === dateKey(now) ? attempts.counts : {},
+    unblockWindowMs: UNBLOCK_WINDOW_MS,
+  };
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -414,6 +460,7 @@ chrome.tabs.onActivated.addListener(queueTick);
 chrome.tabs.onRemoved.addListener(queueTick);
 chrome.tabs.onReplaced.addListener(queueTick);
 chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url) navigated.add(tabId);
   if (change.url || change.audible !== undefined) queueTick();
 });
 chrome.storage.onChanged.addListener((changes, area) => {

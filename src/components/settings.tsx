@@ -1,9 +1,10 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { buildBackup, buildCsv, dateKey, EASY, HARD, hostFromInput, MEDIUM, STRICT } from "../../public/core.js";
+import { buildBackup, buildCsv, dateKey, EASY, HARD, MEDIUM, STRICT } from "../../public/core.js";
 import {
-  download, FOREVER, formatClock, formatCountdown, Guard, History, importBackup, Message,
+  download, FOREVER, formatClock, Guard, History, importBackup, Message,
 } from "../lib/client";
-import { LIMITS, PendingChange, Select } from "./controls";
+import { button, LIMITS, PendingChange, Select, SiteList } from "./controls";
+import Schedules from "./schedules";
 
 type Props = {
   guard: Guard;
@@ -31,8 +32,6 @@ const REMINDERS = [
   [0, "Off"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"],
 ] as const;
 
-const button = "rounded-lg bg-control px-3 py-1.5 text-[13px] text-ink hover:bg-control-hover disabled:opacity-50";
-
 function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     <section className="border-t border-line py-6 first:border-0 first:pt-1">
@@ -43,46 +42,8 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   );
 }
 
-function Lock({ until, now, onLock }: { until: number; now: number; onLock: (until: number) => void }) {
-  const [choice, setChoice] = useState<number | null>(null);
-  if (until > now) {
-    return (
-      <p className="text-[13px] text-ink">
-        Locked until {formatClock(until)} <span className="tabular-nums text-muted">({formatCountdown(until - now)} left)</span>
-      </p>
-    );
-  }
-  if (choice !== null) {
-    return (
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-[13px] text-ink">Lock until {formatClock(choice)}? You can&apos;t undo this.</p>
-        <span className="flex shrink-0 gap-2">
-          <button className={button} onClick={() => setChoice(null)}>Cancel</button>
-          <button
-            className="rounded-lg bg-danger px-3 py-1.5 text-[13px] font-medium text-white"
-            onClick={() => { onLock(choice); setChoice(null); }}
-          >
-            Lock
-          </button>
-        </span>
-      </div>
-    );
-  }
-  const midnight = new Date(now);
-  midnight.setHours(24, 0, 0, 0);
-  return (
-    <div className="flex gap-2">
-      <button className={button} onClick={() => setChoice(now + 3600_000)}>1 hour</button>
-      <button className={button} onClick={() => setChoice(now + 4 * 3600_000)}>4 hours</button>
-      <button className={button} onClick={() => setChoice(midnight.getTime())}>Rest of today</button>
-    </div>
-  );
-}
-
 export default function SettingsView({ guard, history, now, onSend, onImported }: Props) {
   const { settings } = guard;
-  const [site, setSite] = useState("");
-  const [siteError, setSiteError] = useState("");
   const [dataStatus, setDataStatus] = useState("");
   const [canNotify, setCanNotify] = useState(true);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -93,15 +54,6 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
 
   const listKey = settings.trackMode === "only" ? "only" : "ignored";
   const list = settings[listKey];
-
-  const addSite = (event: React.FormEvent) => {
-    event.preventDefault();
-    const host = hostFromInput(site);
-    if (!host) return setSiteError("Enter a website, like reddit.com.");
-    setSiteError("");
-    setSite("");
-    if (!list.includes(host)) onSend({ type: "updateSettings", changes: { [listKey]: [...list, host] } });
-  };
 
   const askToNotify = () => {
     chrome.permissions.request({ permissions: ["notifications"] }).then(setCanNotify);
@@ -213,8 +165,8 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
         </div>
       </Section>
 
-      <Section title="Lock blocks" note="No unblocking and no quick visits until the time is up.">
-        <Lock until={settings.lockUntil} now={now} onLock={(until) => onSend({ type: "lock", until })} />
+      <Section title="Schedules" note="Block websites at set times, like YouTube after 9 PM.">
+        <Schedules settings={settings} now={now} onSend={onSend} />
       </Section>
 
       <Section title="Break reminders">
@@ -262,36 +214,16 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
             </button>
           ))}
         </div>
-        <form onSubmit={addSite} className="mt-2 flex gap-2">
-          <input
-            value={site}
-            onChange={(e) => setSite(e.target.value)}
-            placeholder="reddit.com"
-            aria-label={settings.trackMode === "only" ? "Website to track" : "Website to leave out"}
-            className="min-w-0 flex-1 rounded-lg bg-control px-3 py-1.5 text-[13px] text-ink placeholder:text-muted"
+        <div className="mt-2">
+          <SiteList
+            label={settings.trackMode === "only" ? "Website to track" : "Website to leave out"}
+            hosts={list}
+            onChange={(hosts) => onSend({ type: "updateSettings", changes: { [listKey]: hosts } })}
           />
-          <button className={button}>Add</button>
-        </form>
-        {siteError && <p className="mt-2 text-[13px] text-danger-text">{siteError}</p>}
+        </div>
         {settings.trackMode === "only" && list.length === 0 && (
           <p className="mt-2 text-[13px] text-muted">Nothing is tracked until you add a website.</p>
         )}
-        <ul className="mt-2">
-          {list.map((host) => (
-            <li key={host} className="flex items-center justify-between py-1 text-[13px] text-ink">
-              <span className="truncate">{host}</span>
-              <button
-                aria-label={`Remove ${host}`}
-                className="text-muted hover:text-ink"
-                onClick={() => onSend({
-                  type: "updateSettings", changes: { [listKey]: list.filter((item) => item !== host) },
-                })}
-              >
-                Remove
-              </button>
-            </li>
-          ))}
-        </ul>
       </Section>
 
       <Section title="Your data">

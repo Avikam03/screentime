@@ -1,6 +1,6 @@
 import {
-  buildHistory, dateKey, formatCountdown, formatDuration, formatLimit, hostFromUrl, isClosed, isLimitReached,
-  STRICT, visitsLeft, visitSteps, visitWait,
+  buildHistory, closedBy, dateKey, formatCountdown, formatDuration, formatLimit, formatUntil, hostFromUrl, isLocked,
+  scheduledUntil, STRICT, visitsLeft, visitSteps, visitWait,
 } from './core.js';
 import { findIcon } from './icon.js';
 
@@ -52,34 +52,32 @@ const withoutSpaces = (text) => text.toLowerCase().replace(/\s/g, '');
 
 function render() {
   if (!guard) return;
-  const limited = !guard.blocked[host] && isLimitReached(guard, host);
-  if (!guard.blocked[host] && !limited) {
-    // hostFromUrl only accepts http(s), so this can't run a javascript: URL.
-    if (host) location.replace(target);
-    return;
-  }
   const now = Date.now();
-  if (!isClosed(guard, host, now)) {
-    // A quick visit is for the tab in front. Others open if they're switched to.
-    if (isInFront()) location.replace(target);
+  const reason = closedBy(guard, host, now);
+  if (!reason) {
+    // Only the tab in front opens. Others open if they're switched to.
+    // hostFromUrl only accepts http(s), so this can't run a javascript: URL.
+    if (host && isInFront()) location.replace(target);
     return;
   }
 
   const { settings } = guard;
-  const locked = settings.lockUntil > now;
+  const locked = isLocked(settings, now);
   const left = visitsLeft(settings, host, now);
   const readyAt = settings.pending[host];
-  const canRemove = !limited && !readyAt;
+  const canRemove = reason === 'block' && !readyAt;
   const isVisitStep = step !== 'start' && step !== 'choose';
   // Changing the difficulty halfway starts over.
   if (locked || (isVisitStep && (left === 0 || difficulty !== settings.difficulty))) step = 'start';
 
-  $('title').textContent = limited ? `That's it for ${host} today` : `${host} is blocked`;
+  $('title').textContent = reason === 'limit' ? `That's it for ${host} today` : `${host} is blocked`;
   document.title = $('title').textContent;
   for (const section of document.querySelectorAll('section')) section.hidden = section.dataset.step !== step;
 
-  $('status').textContent = statusText({ now, limited, locked, readyAt });
-  $('unblock').hidden = locked || limited || !readyAt || now < readyAt;
+  $('status').textContent = statusText({ now, reason, locked, readyAt });
+  const times = guard.attempts[host] || 0;
+  $('attempts').textContent = times > 1 ? `You've tried to open it ${times} times today.` : '';
+  $('unblock').hidden = locked || reason !== 'block' || !readyAt || now < readyAt;
   $('unlock').hidden = locked || (left === 0 && !canRemove);
 
   $('visit').disabled = left === 0;
@@ -104,13 +102,14 @@ function render() {
   $('open').textContent = `Open for ${settings.visitMin} minutes`;
 }
 
-function statusText({ now, limited, locked, readyAt }) {
+function statusText({ now, reason, locked, readyAt }) {
   const { settings } = guard;
-  if (limited) return `Your limit is ${formatLimit(settings.limits[host])} a day.`;
-  if (locked) {
-    const until = new Date(settings.lockUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    return `Blocks are locked until ${until}.`;
+  if (reason === 'schedule') {
+    const until = scheduledUntil(settings, host, now);
+    return until === Infinity ? 'Your schedule never opens it.' : `Blocked until ${formatUntil(until, now)}.`;
   }
+  if (reason === 'limit') return `Your limit is ${formatLimit(settings.limits[host])} a day.`;
+  if (locked) return `Blocks are locked until ${formatUntil(settings.lockUntil, now)}.`;
   if (readyAt) {
     return now < readyAt ? `You can unblock it in ${formatCountdown(readyAt - now)}.` : 'Still want to unblock it?';
   }

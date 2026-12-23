@@ -221,3 +221,65 @@ test('months, and moving between views', () => {
     assert.equal(core.monthOffset(core.monthDates(offset, now)[5], now), offset);
   }
 });
+
+const schedule = (extra) => ({ hosts: ['youtube.com'], days: [1, 2, 3, 4, 5], start: 9 * 60, end: 17 * 60, ...extra });
+
+test('a schedule closes its sites at the right times', () => {
+  const g = guard({ schedules: { a: schedule(), b: schedule({ hosts: ['x.com'], days: [5], start: 21 * 60, end: 7 * 60 }) } }, {});
+  const until = (host, ...time) => core.scheduledUntil(g.settings, host, at(2026, 11, ...time));
+  // 23 December 2026 is a Wednesday.
+  assert.equal(until('youtube.com', 23, 8, 59), 0);
+  assert.equal(until('youtube.com', 23, 9), at(2026, 11, 23, 17));
+  assert.equal(until('youtube.com', 23, 17), 0);
+  assert.equal(until('youtube.com', 26, 12), 0);
+  // Friday night runs into Saturday morning, and nowhere else.
+  assert.equal(until('x.com', 25, 6), 0);
+  assert.equal(until('x.com', 25, 22), at(2026, 11, 26, 7));
+  assert.equal(until('x.com', 26, 6, 59), at(2026, 11, 26, 7));
+  assert.equal(until('x.com', 26, 22), 0);
+  // The same start and end is the whole day.
+  const allDay = (days) => core.scheduledUntil(
+    guard({ schedules: { a: schedule({ days, start: 0, end: 0 }) } }, {}).settings, 'youtube.com', at(2026, 11, 23, 23, 59));
+  assert.equal(allDay([3]), at(2026, 11, 24));
+  // Days in a row count as one stretch.
+  assert.equal(allDay([3, 4, 5]), at(2026, 11, 26));
+  assert.equal(allDay([0, 1, 2, 3, 4, 5, 6]), Infinity);
+
+  assert.equal(core.nextScheduleStart(g.settings, at(2026, 11, 23, 12)), at(2026, 11, 24, 9));
+  assert.equal(core.nextScheduleStart(guard().settings, 0), Infinity);
+  assert.equal(core.closedBy(g, 'youtube.com', at(2026, 11, 23, 12)), 'schedule');
+  const visiting = core.startVisit(g, 'youtube.com', at(2026, 11, 23, 12));
+  assert.equal(core.isClosed(visiting, 'youtube.com', at(2026, 11, 23, 12, 1)), false);
+});
+
+test('blocking less with a schedule has to wait, blocking more does not', () => {
+  const g = core.setSchedule(guard({}, {}), 'a', schedule(), 0);
+  assert.deepEqual(g.settings.schedules.a, schedule());
+  const waits = (next) => 'a' in core.setSchedule(g, 'a', next, 0).settings.pendingSchedules;
+  assert.equal(waits(null), true);
+  assert.equal(waits(schedule({ end: 16 * 60 })), true);
+  assert.equal(waits(schedule({ days: [1, 2, 3, 4] })), true);
+  assert.equal(waits(schedule({ hosts: ['x.com'] })), true);
+  assert.equal(waits(schedule({ start: 22 * 60, end: 6 * 60 })), true);
+  assert.equal(waits(schedule({ start: 8 * 60, days: [0, 1, 2, 3, 4, 5], hosts: ['youtube.com', 'x.com'] })), false);
+
+  const removed = core.setSchedule(g, 'a', null, 0);
+  assert.deepEqual(core.settleSettings(removed.settings, 5 * MIN - 1).schedules.a, schedule());
+  assert.deepEqual(core.settleSettings(removed.settings, 5 * MIN).schedules, {});
+  // Saving it unchanged keeps it.
+  assert.deepEqual(core.setSchedule(removed, 'a', schedule(), 0).settings.pendingSchedules, {});
+  // A schedule is a rule, so a shorter wait has to wait too.
+  assert.equal(core.setUnblockDelay(g, 0, 0).settings.unblockDelayMin, 5);
+
+  const locked = core.lockBlocks(removed, 60 * MIN, 0);
+  assert.deepEqual(locked.settings.pendingSchedules, {});
+  assert.throws(() => core.setSchedule(locked, 'a', null, MIN), /locked/);
+});
+
+test("a site's average leaves out today and days without browsing", () => {
+  const history = {
+    '2026-12-23': { 'x.com': 9999 }, '2026-12-22': { 'x.com': 600 }, '2026-12-20': { 'a.com': 60 }, '2026-12-01': { 'x.com': 9999 },
+  };
+  assert.equal(core.siteAverage(history, 'x.com', at(2026, 11, 23, 12)), 300);
+  assert.equal(core.siteAverage({}, 'x.com', at(2026, 11, 23, 12)), 0);
+});

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dateKey, dayTotal, hostFromInput, monthDates, monthOffset, sumDays, weekDates, weekOffset } from "../../public/core.js";
+import { dateKey, dayTotal, hasRules, hostFromInput, monthDates, monthOffset, siteAverage, sumDays, weekDates, weekOffset } from "../../public/core.js";
+import { LockCountdown, LockPicker } from "../components/lock";
 import SettingsView from "../components/settings";
 import SiteRow from "../components/siterow";
 import UsageGraph from "../components/usagegraph";
@@ -25,6 +26,7 @@ const ICONS = {
   right: "M9 5l7 7-7 7",
   moon: "M20.35 15.35A9 9 0 018.65 3.65 9 9 0 1020.35 15.35z",
   sun: "M12 3v1m0 16v1m9-9h-1M4 12H3m15.36 6.36l-.7-.7M6.34 6.34l-.7-.7m12.72 0l-.7.7M6.34 17.66l-.7.7M16 12a4 4 0 11-8 0 4 4 0 018 0z",
+  lock: "M7 11V8a5 5 0 0110 0v3M6 11h12a1 1 0 011 1v7a1 1 0 01-1 1H6a1 1 0 01-1-1v-7a1 1 0 011-1z",
   settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
 };
 
@@ -34,6 +36,7 @@ export default function Home() {
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [view, setView] = useState<"usage" | "settings">("usage");
+  const [isLocking, setIsLocking] = useState(false);
   const [isMonth, setIsMonth] = useState(false);
   const [offset, setOffset] = useState(0); // weeks, or months in the month view
   const [selected, setSelected] = useState<string | null>(() => dateKey(Date.now()));
@@ -47,6 +50,7 @@ export default function Home() {
   const onSend = useCallback(async (message: Message) => {
     try {
       setGuard(await send(message));
+      setNow(Date.now());
       setError("");
       return true;
     } catch (e) {
@@ -92,6 +96,8 @@ export default function Home() {
 
   const blocked = guard?.blocked ?? {};
   const limits = guard?.settings.limits ?? {};
+  const lockUntil = guard?.settings.lockUntil ?? 0;
+  const canLock = !!guard && hasRules(guard) && lockUntil <= now;
   const pausedUntil = guard?.settings.pausedUntil ?? 0;
   const isCurrent = selected ? selected === today : offset === 0;
   const text = query.trim().toLowerCase();
@@ -186,6 +192,11 @@ export default function Home() {
           </div>
         )}
         <div className="flex">
+          {view === "usage" && canLock && (
+            <button onClick={() => setIsLocking(!isLocking)} aria-expanded={isLocking} aria-label="Lock blocks" title="Lock blocks" className={iconButton}>
+              <Icon path={ICONS.lock} />
+            </button>
+          )}
           <button onClick={toggleTheme} aria-label={dark ? "Use light theme" : "Use dark theme"} className={iconButton}>
             <Icon path={dark ? ICONS.sun : ICONS.moon} />
           </button>
@@ -203,6 +214,14 @@ export default function Home() {
         <SettingsView guard={guard} history={history} now={now} onSend={onSend} onImported={reload} />
       ) : (
         <div className="px-6 pb-6">
+          {lockUntil > now && <LockCountdown until={lockUntil} now={now} />}
+          {isLocking && canLock && (
+            <LockPicker
+              now={now}
+              onLock={(until) => onSend({ type: "lock", until }).then(() => setIsLocking(false))}
+              onClose={() => setIsLocking(false)}
+            />
+          )}
           {pausedUntil > now && (
             <div className="mb-5 flex items-center justify-between rounded-lg bg-control px-3 py-2 text-[13px] text-ink">
               {pausedUntil === FOREVER ? "Tracking is paused" : `Tracking is paused until ${formatClock(pausedUntil)}`}
@@ -292,6 +311,8 @@ export default function Home() {
                     blocked={!!blocked[host]}
                     settings={guard.settings}
                     isToday={selected === today}
+                    average={siteAverage(history, host, now)}
+                    attempts={guard.attempts[host] ?? 0}
                     now={now}
                     onBlock={() => onSend({ type: "block", host })}
                     onRequestUnblock={() => onSend({ type: "requestUnblock", host })}

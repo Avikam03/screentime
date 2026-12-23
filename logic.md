@@ -73,6 +73,11 @@ Tabs on a blocked website are sent to `blocked.html`, which returns to the page 
 - A daily limit closes a website for the rest of the day once today's time, on all devices, reaches it.
   The time is counted first and limits are checked right after, and an alarm wakes the worker at the
   moment the limit is due. Lowering a limit applies at once, raising or removing it waits.
+- A schedule closes its websites between two times on the chosen days. One that ends at or before its
+  start time runs into the next day. Adding one or blocking more applies at once. Removing one or
+  blocking less waits.
+- Trying to open a closed website adds to today's count in `screentime_attempts`. Tabs that were already
+  open when a block began don't count.
 - A lock refuses every unblock and quick visit until it ends, and ends visits already running. It can
   be extended but not shortened.
 

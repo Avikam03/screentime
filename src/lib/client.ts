@@ -7,6 +7,8 @@ export type History = Record<string, Day>;
 
 export type VisitRule = "difficulty" | "visitMin" | "visitsPerDay";
 
+export type Schedule = { hosts: string[]; days: number[]; start: number; end: number };
+
 export type Settings = {
   trackMode: "all" | "only";
   ignored: string[];
@@ -15,6 +17,8 @@ export type Settings = {
   unblockDelayMin: number;
   pendingDelay: { value: number; at: number } | null;
   lockUntil: number;
+  schedules: Record<string, Schedule>;
+  pendingSchedules: Record<string, { value: Schedule | null; at: number }>;
   pending: Record<string, number>;
   difficulty: number;
   visitMin: number;
@@ -26,7 +30,8 @@ export type Settings = {
   visits: Record<string, { date: string; used: number; until: number }>;
 };
 
-export type Guard = { blocked: Record<string, boolean>; settings: Settings };
+// `attempts` counts how often each blocked site was opened today.
+export type Guard = { blocked: Record<string, boolean>; settings: Settings; attempts: Record<string, number> };
 
 export type Message =
   | { type: "getState" }
@@ -35,6 +40,7 @@ export type Message =
   | { type: "setLimit"; host: string; minutes: number }
   | { type: "setVisitRule"; rule: VisitRule; value: number }
   | { type: "lock"; until: number }
+  | { type: "setSchedule"; id: string; schedule: Schedule | null }
   | { type: "updateSettings"; changes: Partial<Settings> };
 
 async function request(message: object) {

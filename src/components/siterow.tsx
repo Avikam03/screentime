@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { closedBy, formatUntil, scheduledUntil } from "../../public/core.js";
 import { findIcon } from "../../public/icon.js";
 import { formatClock, formatCountdown, formatDuration, formatLimit, Settings } from "../lib/client";
 import { LIMITS, PendingChange, Select } from "./controls";
@@ -10,6 +11,8 @@ type Props = {
   blocked: boolean;
   settings: Settings;
   isToday: boolean;
+  average: number; // seconds a day over the last week
+  attempts: number; // times it was opened today while blocked
   now: number;
   onBlock: () => void;
   onRequestUnblock: () => void;
@@ -27,7 +30,15 @@ export default function SiteRow(props: Props) {
   const readyAt = blocked ? settings.pending[host] : undefined;
   const limit = settings.limits[host] ?? 0;
   const reached = props.isToday && limit > 0 && seconds >= limit * 60;
-  const visitUntil = blocked || reached ? settings.visits[host]?.until ?? 0 : 0;
+  const guard = { blocked: { [host]: blocked }, settings, spent: { [host]: props.isToday ? seconds : 0 } };
+  const reason = closedBy({ ...guard, settings: { ...settings, visits: {} } }, host, now);
+  const visitUntil = reason ? settings.visits[host]?.until ?? 0 : 0;
+  const scheduleEnd = scheduledUntil(settings, host, now);
+  const notes = props.isToday && visitUntil <= now ? [
+    reason === "limit" && "Blocked until tomorrow",
+    reason === "schedule" && (scheduleEnd === Infinity ? "Always blocked by a schedule" : `Blocked until ${formatUntil(scheduleEnd, now)}`),
+    props.attempts > 0 && `Tried to open ${props.attempts === 1 ? "once" : `${props.attempts} times`} today`,
+  ].filter(Boolean) : [];
   const ready = readyAt !== undefined && now >= readyAt;
 
   useEffect(() => {
@@ -86,12 +97,13 @@ export default function SiteRow(props: Props) {
         <div className="mt-3 pl-9">
           <Select label="Daily limit" value={limit} options={LIMITS} onChange={props.onSetLimit} />
           <PendingChange change={settings.pendingLimits[host]} options={LIMITS} now={now} />
+          {props.average >= 60 && (
+            <p className="mt-2 text-[13px] text-muted">You average {formatDuration(props.average)} a day here.</p>
+          )}
         </div>
       )}
 
-      {reached && !blocked && visitUntil <= now && (
-        <p className="mt-2 pl-9 text-[13px] text-muted">Blocked until tomorrow</p>
-      )}
+      {notes.length > 0 && <p className="mt-2 pl-9 text-[13px] text-muted">{notes.join(" · ")}</p>}
 
       {visitUntil > now && (
         <div className="mt-3 flex items-center justify-between gap-3 pl-9 text-[13px]">
