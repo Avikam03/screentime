@@ -8,7 +8,7 @@ type Props = {
   onSelect: (date: string) => void;
 };
 
-const HEIGHT = 104;
+const HEIGHT = 72;
 
 /** A round top value so the axis reads 30m, 2h, 6h rather than 5.6h. */
 function niceMax(seconds: number) {

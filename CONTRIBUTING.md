@@ -15,5 +15,5 @@ To build & test the extension in chrome
 
 ### Tests
 
-`npm test` covers the logic in `public/core.js`. See `logic.md` for how tracking and blocking work, and
+`npm test` covers the logic in `public/core.js`. `npm run test:e2e` drives the built extension in Chrome. See `logic.md` for how tracking and blocking work, and
 `docs/feedback.md` for why people uninstall, by version.

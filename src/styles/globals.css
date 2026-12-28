@@ -4,13 +4,28 @@
 
 /* Chrome popups can be at most 800x600. */
 .app {
-  width: 400px;
+  width: 540px;
   min-height: 600px;
   margin: 0 auto;
+}
+
+/* Points at what to click next in the tour. */
+.hint {
+  animation: hint 1.6s ease-in-out infinite;
+}
+
+@keyframes hint {
+  0%, 100% { box-shadow: 0 0 0 2px var(--accent); }
+  50% { box-shadow: 0 0 0 6px var(--bar); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+
+  .hint {
+    animation: none;
+    box-shadow: 0 0 0 3px var(--accent);
   }
 }

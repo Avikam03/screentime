@@ -88,16 +88,23 @@ test('unblocking takes a wait and then a confirmation', () => {
   const open = core.confirmUnblock(asked, 'youtube.com', 5 * MIN);
   assert.equal(core.confirmUnblock(open, 'youtube.com', 6 * MIN), open);
   assert.throws(() => core.confirmUnblock(guard(), 'youtube.com', 0), /Ask to unblock/);
-  const strict = core.requestUnblock(guard({ difficulty: core.STRICT }), 'youtube.com', 0);
-  assert.equal(strict.settings.pending['youtube.com'], 24 * 60 * MIN);
+  const slow = core.requestUnblock(guard({ unblockMin: 1440 }), 'youtube.com', 0);
+  assert.equal(slow.settings.pending['youtube.com'], 24 * 60 * MIN);
 });
 
-test('the wait picked in 1.1.0 becomes a difficulty that is at least as long', () => {
-  const level = (raw) => core.settleSettings(raw, 0).difficulty;
-  assert.deepEqual([0, 1, 5, 15, 60, 1440].map((unblockDelayMin) => level({ unblockDelayMin })),
-    [core.EASY, core.EASY, core.MEDIUM, core.HARD, core.HARD, core.STRICT]);
-  assert.equal(level({}), core.MEDIUM);
-  assert.equal(level({ unblockDelayMin: 1440, difficulty: core.EASY }), core.EASY);
+test('older settings never turn into a shorter wait', () => {
+  const wait = (raw, now = 0) => core.settleSettings(raw, now).unblockMin;
+  assert.deepEqual([0, 1, 5, 15, 60, 1440].map((unblockDelayMin) => wait({ unblockDelayMin })), [5, 5, 5, 60, 60, 1440]);
+  assert.deepEqual([1, 2, 3, 4].map((difficulty) => wait({ difficulty })), [5, 5, 60, 1440]);
+  assert.equal(wait({}), 5);
+  assert.equal(wait({ unblockDelayMin: 1440, difficulty: 1 }), 5);
+  // An easier difficulty that was still waiting keeps its clock.
+  const waiting = { difficulty: 4, visitMin: 10, pendingVisitRules: { difficulty: { value: 2, at: 100 }, visitMin: { value: 2, at: 1 } } };
+  assert.equal(wait(waiting, 99), 1440);
+  assert.equal(wait(waiting, 100), 5);
+  const upgraded = core.settleSettings(waiting, 99);
+  assert.deepEqual([upgraded.difficulty, upgraded.visitMin, upgraded.pendingVisitRules], [undefined, undefined, undefined]);
+  assert.deepEqual(core.settleSettings(upgraded, 99), upgraded);
 });
 
 test('a lock stops every way out and cannot be shortened', () => {
@@ -105,75 +112,86 @@ test('a lock stops every way out and cannot be shortened', () => {
   assert.deepEqual(locked.settings.pending, {});
   assert.throws(() => core.requestUnblock(locked, 'youtube.com', MIN));
   assert.throws(() => core.confirmUnblock(locked, 'youtube.com', MIN));
-  assert.throws(() => core.setVisitRule(locked, 'difficulty', core.EASY, MIN));
+  assert.throws(() => core.setUnblockMin(guard({ ...locked.settings, unblockMin: 60 }), 5, MIN));
   assert.equal(core.lockBlocks(locked, MIN, 0).settings.lockUntil, 60 * MIN);
   assert.ok(core.requestUnblock(locked, 'youtube.com', 61 * MIN).settings.pending['youtube.com']);
 });
 
-test('a quick visit opens a blocked site for a few minutes, a few times a day', () => {
+test('a visit opens a blocked site for 2 minutes, 3 times a day', () => {
   const day = at(2026, 11, 23, 12);
   const visit = (g, now) => core.startVisit({ ...g, settings: core.settleSettings(g.settings, now) }, 'youtube.com', now);
-  let g = visit(guard({ visitMin: 2 }), day);
+  let g = visit(guard(), day);
   assert.equal(g.blocked['youtube.com'], true);
   assert.equal(core.isClosed(g, 'youtube.com', day + 2 * MIN - 1), false);
   assert.equal(core.isClosed(g, 'youtube.com', day + 2 * MIN), true);
   // Starting again while it's open neither extends it nor uses another one.
   assert.equal(core.startVisit(g, 'youtube.com', day + MIN), g);
   assert.equal(core.visitsLeft(g.settings, 'youtube.com', day), 2);
-  assert.equal(core.visitWait(guard().settings, 'youtube.com', day), 30);
-  assert.equal(core.visitWait(g.settings, 'youtube.com', day), 60);
   g = visit(visit(g, day + 5 * MIN), day + 8 * MIN);
-  assert.throws(() => visit(g, day + 11 * MIN), /left today/);
+  assert.throws(() => visit(g, day + 11 * MIN), /3 times today/);
   assert.equal(core.visitsLeft(g.settings, 'x.com', day), 3);
   assert.equal(core.visitsLeft(core.settleSettings(g.settings, at(2026, 11, 24)), 'youtube.com', at(2026, 11, 24)), 3);
-  assert.throws(() => visit(guard({ difficulty: core.STRICT }), day), /turned off/);
 });
 
-test('each difficulty asks for more, and only an easier one has to wait', () => {
-  const day = at(2026, 11, 23, 12);
-  const visits = { 'youtube.com': { date: '2026-12-23', used: 1, until: 0 } };
-  const ask = (difficulty) => {
-    const settings = { ...guard({ difficulty }).settings, visits };
-    return [core.visitSteps(settings), core.visitWait(settings, 'x.com', day), core.visitWait(settings, 'youtube.com', day)];
-  };
-  assert.deepEqual(ask(core.EASY), [['wait'], 10, 10]);
-  assert.deepEqual(ask(core.MEDIUM), [['reason', 'wait'], 30, 60]);
-  assert.deepEqual(ask(core.HARD), [['reason', 'copy', 'wait'], 60, 120]);
-  assert.equal(core.visitsLeft(guard({ difficulty: core.STRICT }).settings, 'x.com', day), 0);
+test('a longer unblock wait is instant, a shorter one sits out the current one', () => {
+  const set = (from, to, blocked) => core.setUnblockMin(guard({ unblockMin: from }, blocked), to, 0).settings;
+  assert.equal(set(5, 1440).unblockMin, 1440);
+  const shorter = set(1440, 5);
+  assert.equal(core.settleSettings(shorter, 24 * 60 * MIN - 1).unblockMin, 1440);
+  assert.equal(core.settleSettings(shorter, 24 * 60 * MIN).unblockMin, 5);
+  assert.equal(set(1440, 5, {}).unblockMin, 5); // nothing to protect yet
+  const g = { blocked: { 'x.com': true }, settings: shorter };
+  assert.equal(core.setUnblockMin(g, 5, MIN), g);
+});
 
-  const set = (from, to) => core.setVisitRule(guard({ difficulty: from }), 'difficulty', to, day).settings;
-  assert.equal(set(core.MEDIUM, core.STRICT).difficulty, core.STRICT);
-  const easier = set(core.STRICT, core.EASY);
-  assert.equal(easier.difficulty, core.STRICT);
-  assert.equal(core.settleSettings(easier, day + 24 * 60 * MIN - 1).difficulty, core.STRICT);
-  assert.equal(core.settleSettings(easier, day + 24 * 60 * MIN).difficulty, core.EASY);
+test('one rule per site: stricter now, looser after the wait', () => {
+  const free = guard({}, {});
+  const limited = core.setRule(free, 'x.com', 30, 0);
+  assert.equal(limited.settings.limits['x.com'], 30);
+  const blocked = core.setRule(limited, 'x.com', core.BLOCK, 0);
+  assert.equal(blocked.blocked['x.com'], true);
+  // From blocked to an hour: still blocked, then an hour once it's confirmed.
+  const asked = core.setRule(blocked, 'x.com', 60, 0);
+  assert.equal(asked.blocked['x.com'], true);
+  const later = core.confirmUnblock({ ...asked, settings: core.settleSettings(asked.settings, 5 * MIN) }, 'x.com', 5 * MIN);
+  assert.equal(later.settings.limits['x.com'], 60);
+  assert.equal(core.isClosed(later, 'x.com', 5 * MIN), false);
+  // Choosing the current rule again takes a request back.
+  assert.deepEqual(core.setRule(asked, 'x.com', core.BLOCK, MIN).settings.pending, {});
+  assert.deepEqual(core.setRule(core.setRule(limited, 'x.com', 0, 0), 'x.com', 30, 0).settings.pendingLimits, {});
+  // Nothing changes when a lock refuses it.
+  assert.throws(() => core.setRule(core.lockBlocks(blocked, 60 * MIN, 0), 'x.com', 15, MIN), /locked/);
+});
+
+test('undo puts back the rule from before, for a minute, and nothing looser', () => {
+  const limited = guard({ limits: { 'x.com': 30 } }, {});
+  const blocked = core.setRule(limited, 'x.com', core.BLOCK, 0);
+  const undone = core.undoRule(blocked, MIN - 1);
+  assert.deepEqual([undone.blocked, undone.settings.limits, undone.settings.undo], [{}, { 'x.com': 30 }, null]);
+  assert.throws(() => core.undoRule(blocked, MIN), /too late/);
+  assert.equal(core.settleSettings(blocked.settings, MIN).undo, null);
+  assert.deepEqual(core.undoRule(core.setRule(guard({}, {}), 'x.com', 15, 0), 1).settings.limits, {});
+  // Loosening, or tightening a site that is blocked anyway, offers no undo.
+  assert.equal(core.setRule(limited, 'x.com', 60, 0).settings.undo, null);
+  assert.equal(core.setRule(guard({}, { 'x.com': true }), 'x.com', 15, 0).settings.undo, null);
+  assert.throws(() => core.undoRule(core.lockBlocks(blocked, 60 * MIN, 0), 1), /too late/);
 });
 
 test('a visit across midnight runs to its end', () => {
   const late = at(2026, 11, 23, 23, 59);
   const g = core.startVisit(guard(), 'youtube.com', late);
-  const settings = core.settleSettings(g.settings, late + 2 * MIN);
-  assert.equal(core.isClosed({ ...g, settings }, 'youtube.com', late + 2 * MIN), false);
+  const settings = core.settleSettings(g.settings, late + 1.5 * MIN);
+  assert.equal(core.isClosed({ ...g, settings }, 'youtube.com', late + 1.5 * MIN), false);
   assert.equal(core.visitsLeft(settings, 'youtube.com', late + 2 * MIN), 3);
 });
 
-test('quick visits cannot be used to get around a block', () => {
+test('visits cannot be used to get around a block', () => {
   const day = at(2026, 11, 23, 12);
-  // A longer visit sits out the unblock wait, lowering it does not.
-  const raised = core.setVisitRule(guard(), 'visitMin', 10, day);
-  assert.equal(raised.settings.visitMin, 5);
-  assert.equal(core.settleSettings(raised.settings, day + 5 * MIN).visitMin, 10);
-  const lowered = core.setVisitRule(raised, 'visitMin', 2, day);
-  assert.equal(lowered.settings.visitMin, 2);
-  assert.deepEqual(lowered.settings.pendingVisitRules, {});
   // Locking ends a running visit and refuses new ones and looser rules.
   const open = core.startVisit(guard(), 'youtube.com', day);
   const locked = core.lockBlocks(open, day + 60 * MIN, day);
   assert.equal(core.isClosed(locked, 'youtube.com', day), true);
   assert.throws(() => core.startVisit(locked, 'youtube.com', day), /locked/);
-  assert.throws(() => core.setVisitRule(locked, 'visitMin', 10, day), /locked/);
-  // Asking for the same change again must not restart its wait.
-  assert.equal(core.setVisitRule(raised, 'visitMin', 10, day + MIN), raised);
   // A site that is only over its limit closes too when it gets blocked during a visit.
   const limited = core.startVisit({ ...guard({ limits: { 'x.com': 1 } }, {}), spent: { 'x.com': 60 } }, 'x.com', day);
   assert.equal(core.isClosed(core.blockHost(limited, 'x.com'), 'x.com', day), true);
@@ -194,7 +212,7 @@ test('a daily limit closes the site once it is used up', () => {
   // A quick visit works here too.
   const visiting = core.startVisit(limited(30 * 60), 'youtube.com', day);
   assert.equal(core.isClosed(visiting, 'youtube.com', day + MIN), false);
-  assert.equal(core.isClosed(visiting, 'youtube.com', day + 5 * MIN), true);
+  assert.equal(core.isClosed(visiting, 'youtube.com', day + 2 * MIN), true);
 });
 
 test('raising or removing a limit sits out the wait, lowering it does not', () => {
@@ -207,8 +225,6 @@ test('raising or removing a limit sits out the wait, lowering it does not', () =
   }
   assert.equal(core.setLimit(g, 'youtube.com', 15, 0).settings.limits['youtube.com'], 15);
   assert.equal(core.setLimit(g, 'x.com', 15, 0).settings.limits['x.com'], 15);
-  // With only limits set, an easier difficulty still has to wait.
-  assert.equal(core.setVisitRule(g, 'difficulty', core.EASY, 0).settings.difficulty, core.MEDIUM);
   const locked = core.lockBlocks(core.setLimit(g, 'youtube.com', 0, 0), 60 * MIN, 0);
   assert.deepEqual(locked.settings.pendingLimits, {});
   assert.throws(() => core.setLimit(locked, 'youtube.com', 0, MIN), /locked/);
@@ -231,12 +247,4 @@ test('months, and moving between views', () => {
     for (const date of core.weekDates(offset, now)) assert.equal(core.weekOffset(date, now), offset);
     assert.equal(core.monthOffset(core.monthDates(offset, now)[5], now), offset);
   }
-});
-
-test("a site's average leaves out today and days without browsing", () => {
-  const history = {
-    '2026-12-23': { 'x.com': 9999 }, '2026-12-22': { 'x.com': 600 }, '2026-12-20': { 'a.com': 60 }, '2026-12-01': { 'x.com': 9999 },
-  };
-  assert.equal(core.siteAverage(history, 'x.com', at(2026, 11, 23, 12)), 300);
-  assert.equal(core.siteAverage({}, 'x.com', at(2026, 11, 23, 12)), 0);
 });

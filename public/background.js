@@ -1,9 +1,7 @@
 import {
+  BLOCK,
   HEARTBEAT_MS,
-  UNBLOCK_WINDOW_MS,
-  blockHost,
   buildHistory,
-  cancelUnblock,
   cleanBlocked,
   cleanDay,
   compactDay,
@@ -26,11 +24,12 @@ import {
   remoteStorageKey,
   requestUnblock,
   secondsLeft,
-  setLimit,
-  setVisitRule,
+  setRule,
+  setUnblockMin,
   settleSettings,
   splitByDay,
   startVisit,
+  undoRule,
 } from './core.js';
 
 // How tracking works: a session only remembers which site was in front and when
@@ -41,6 +40,7 @@ const DEBUG = false;
 const HEARTBEAT_ALARM = 'heartbeat';
 const DEADLINE_ALARM = 'deadline'; // something is about to close or open
 const IDLE_SECONDS = 120;
+const WARN_SECONDS = 5 * 60; // before a daily limit closes the site
 const STREAK_RESET_MS = 5 * 60 * 1000;
 const PUBLISH_INTERVAL_MS = 2 * 60 * 1000;
 const STALE_DEVICE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -139,6 +139,13 @@ async function migrate() {
     [BLOCKED]: cleanBlocked(synced[BLOCKED]),
     screentime_sync_usage_machines: index,
   });
+}
+
+/** Asks new people which sites to limit, unless their other devices already did. */
+async function welcome() {
+  const guard = await readGuard(Date.now());
+  if (guard.settings.welcomed || hasRules(guard)) return;
+  await chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') });
 }
 
 // ---------- Tracking ----------
@@ -281,10 +288,19 @@ async function scheduleDeadline(guard, host, now) {
   else if (alarm) await chrome.alarms.clear(DEADLINE_ALARM);
 }
 
-/** Shows the time left on the toolbar icon, for a lock or the visited site in front. */
-async function showCountdown({ settings }, host, now) {
+/** When the site in front closes, or now if that isn't soon. */
+function closesAt(guard, host, now) {
+  const { visits } = guard.settings;
+  if (isVisiting(guard.settings, host, now)) return visits[host].until;
+  const left = guard.blocked[host] ? 0 : secondsLeft(guard, host);
+  return left > 0 && left <= WARN_SECONDS ? now + left * 1000 : now;
+}
+
+/** Shows the time left on the toolbar icon: for a lock, a visit, or a limit that is almost used up. */
+async function showCountdown(guard, host, now) {
+  const { settings } = guard;
   const locked = isLocked(settings, now);
-  const until = locked ? settings.lockUntil : isVisiting(settings, host, now) ? settings.visits[host].until : now;
+  const until = locked ? settings.lockUntil : closesAt(guard, host, now);
   const minutes = Math.ceil((until - now) / 60000);
   const text = minutes > 99 ? `${Math.round(minutes / 60)}h` : minutes > 0 ? `${minutes}m` : '';
   await chrome.action.setBadgeText({ text });
@@ -355,30 +371,22 @@ async function pruneStaleDevices() {
 
 // ---------- Messages from the popup and blocked page ----------
 
-const PLAIN_SETTINGS = ['trackMode', 'ignored', 'only', 'reminderMin', 'pausedUntil'];
-const VISIT_RULES = ['difficulty', 'visitMin'];
+const PLAIN_SETTINGS = ['trackMode', 'ignored', 'only', 'reminderMin', 'pausedUntil', 'welcomed'];
 
 const actions = {
   getState: (guard) => guard,
-  block: (guard, { host }) => {
+  setRule: (guard, { host, rule }, now) => {
     const clean = hostFromInput(host) || hostFromUrl(`http://${host}`);
     if (!clean) throw new Error("That doesn't look like a website.");
-    return blockHost(guard, clean);
+    if (rule !== BLOCK && !(rule >= 0)) throw new Error(`Unknown rule: ${rule}`);
+    return setRule(guard, clean, rule, now);
   },
+  undoRule: (guard, message, now) => undoRule(guard, now),
   requestUnblock: (guard, { host }, now) => requestUnblock(guard, host, now),
-  cancelUnblock: (guard, { host }) => cancelUnblock(guard, host),
   confirmUnblock: (guard, { host }, now) => confirmUnblock(guard, host, now),
   startVisit: (guard, { host }, now) => startVisit(guard, host, now),
   endVisit: (guard, { host }) => endVisit(guard, host),
-  setVisitRule: (guard, { rule, value }, now) => {
-    if (!VISIT_RULES.includes(rule)) throw new Error(`Unknown rule: ${rule}`);
-    return setVisitRule(guard, rule, value, now);
-  },
-  setLimit: (guard, { host, minutes }, now) => {
-    const clean = hostFromInput(host) || hostFromUrl(`http://${host}`);
-    if (!clean) throw new Error("That doesn't look like a website.");
-    return setLimit(guard, clean, minutes, now);
-  },
+  setUnblockMin: (guard, { value }, now) => setUnblockMin(guard, value, now),
   lock: (guard, { until }, now) => lockBlocks(guard, until, now),
   updateSettings: (guard, { changes }) => ({
     ...guard,
@@ -408,7 +416,6 @@ async function handleMessage(message) {
   return {
     ...after,
     attempts: attempts?.date === dateKey(now) ? attempts.counts : {},
-    unblockWindowMs: UNBLOCK_WINDOW_MS,
   };
 }
 
@@ -424,7 +431,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // ---------- Events ----------
 // Each one just means "look again"; tick() works out what actually changed.
 
-chrome.runtime.onInstalled.addListener(queueTick);
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  queueTick();
+  if (reason === 'install') run(welcome);
+});
 chrome.runtime.onStartup.addListener(() => {
   run(pruneStaleDevices);
   queueTick();

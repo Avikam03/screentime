@@ -13,20 +13,13 @@ const DAY_SECONDS = 24 * 60 * 60;
 const DAY_PREFIX = 'day_';
 const REMOTE_PREFIX = 'remote_';
 
-// How hard it is to get into a blocked site. `steps` is what the blocked page asks
-// for before a quick visit and `wait` is in seconds. `unblockMin` is how long it
-// takes to remove a block, or to loosen any other rule. Higher is harder.
-export const EASY = 1;
-export const MEDIUM = 2;
-export const HARD = 3;
-export const STRICT = 4;
-const LEVELS = {
-  [EASY]: { steps: ['wait'], wait: 10, grows: false, unblockMin: 1 },
-  [MEDIUM]: { steps: ['reason', 'wait'], wait: 30, grows: true, unblockMin: 5 },
-  [HARD]: { steps: ['reason', 'copy', 'wait'], wait: 60, grows: true, unblockMin: 60 },
-  [STRICT]: { steps: [], unblockMin: 24 * 60 }, // no visits
-};
+// The one way into a closed site without loosening its rule: a pause, then a few minutes.
+export const PAUSE_SECONDS = 10;
+export const VISIT_MIN = 2;
 export const VISITS_PER_DAY = 3; // per site
+
+export const UNDO_MS = 60 * 1000;
+export const BLOCK = 'block'; // a rule is this, minutes a day, or 0 for no limit
 
 export const DEFAULT_SETTINGS = {
   trackMode: 'all', // 'all' = everything except `ignored`, 'only' = just `only`
@@ -35,13 +28,14 @@ export const DEFAULT_SETTINGS = {
   reminderMin: 0,
   lockUntil: 0,
   pending: {}, // host -> timestamp when the unblock can be confirmed
-  difficulty: MEDIUM,
-  visitMin: 5, // how long a quick visit opens a blocked site
-  pendingVisitRules: {}, // difficulty/visitMin -> { value, at } while a looser rule waits
+  unblockMin: 5, // how long it takes to remove a block, or to loosen any other rule
+  pendingUnblockMin: null, // { value, at } while a shorter one waits
+  undo: null, // { host, limit, until }: what the last stricter rule replaced
   visits: {}, // host -> { date, used, until }
   limits: {}, // host -> minutes a day
   pendingLimits: {}, // host -> { value, at } while a looser limit waits, value 0 = none
   pausedUntil: 0,
+  welcomed: false, // answered the question asked after installing, or closed the note about it
 };
 
 export function isObject(value) {
@@ -327,25 +321,30 @@ export function cleanBlocked(raw) {
   return blocked;
 }
 
-/** 1.1.0 had a setting for the unblock wait. Never picks a level with a shorter one. */
-function levelForWait(minutes) {
-  return [EASY, MEDIUM, HARD].find((level) => LEVELS[level].unblockMin >= minutes) ?? STRICT;
+/** Up to 1.2.1 a difficulty from 1 to 4 decided the wait. */
+const waitForLevel = (level) => ({ 3: 60, 4: 24 * 60 })[level] ?? 5;
+
+/** Settings from older versions. Nobody ends up with a shorter wait than they picked. */
+function upgradeSettings({ difficulty, visitMin, pendingVisitRules, unblockDelayMin, ...raw }) {
+  if (raw.unblockMin !== undefined) return raw;
+  if (difficulty !== undefined) raw.unblockMin = waitForLevel(difficulty);
+  // 1.1.0 had a list of waits.
+  else if (unblockDelayMin !== undefined) raw.unblockMin = [5, 60].find((min) => min >= unblockDelayMin) ?? 24 * 60;
+  const easier = pendingVisitRules?.difficulty;
+  if (easier) raw.pendingUnblockMin = { value: waitForLevel(easier.value), at: easier.at };
+  return raw;
 }
 
 /** Fills defaults, applies changes that are due, drops stale requests and visits. */
 export function settleSettings(raw, now) {
-  const settings = { ...DEFAULT_SETTINGS, ...(isObject(raw) ? raw : {}) };
-  if (raw?.unblockDelayMin !== undefined && raw.difficulty === undefined) {
-    settings.difficulty = levelForWait(raw.unblockDelayMin);
-  }
+  const settings = { ...DEFAULT_SETTINGS, ...(isObject(raw) ? upgradeSettings(raw) : {}) };
   settings.pending = Object.fromEntries(
     Object.entries(settings.pending || {}).filter(([, at]) => now < at + UNBLOCK_WINDOW_MS));
-  settings.pendingVisitRules = { ...settings.pendingVisitRules };
-  for (const [rule, { value, at }] of Object.entries(settings.pendingVisitRules)) {
-    if (at > now) continue;
-    settings[rule] = value;
-    delete settings.pendingVisitRules[rule];
+  if (settings.pendingUnblockMin && settings.pendingUnblockMin.at <= now) {
+    settings.unblockMin = settings.pendingUnblockMin.value;
+    settings.pendingUnblockMin = null;
   }
+  if (settings.undo && settings.undo.until <= now) settings.undo = null;
   settings.limits = { ...settings.limits };
   settings.pendingLimits = { ...settings.pendingLimits };
   for (const [host, { value, at }] of Object.entries(settings.pendingLimits)) {
@@ -364,12 +363,12 @@ export const hasRules = ({ blocked, settings }) =>
   [blocked, settings.limits].some((rules) => Object.keys(rules).length > 0);
 
 /** How long it takes to remove a block or loosen a rule. */
-export const unblockWaitMs = (settings) => LEVELS[settings.difficulty].unblockMin * 60 * 1000;
+export const unblockWaitMs = (settings) => settings.unblockMin * 60 * 1000;
 
 export const isLocked = (settings, now) => settings.lockUntil > now;
 
 function refuseWhileLocked(settings, now) {
-  if (isLocked(settings, now)) throw new Error('Blocks are locked right now.');
+  if (isLocked(settings, now)) throw new Error("You're locked in right now.");
 }
 
 function withoutPending(settings, host) {
@@ -397,23 +396,13 @@ function removeBlock(guard, host) {
   return { ...guard, blocked, settings: withoutPending(settings, host) };
 }
 
-// A quick visit opens a blocked site for a few minutes without removing the
-// block. The blocked page asks for a reason and makes you wait a moment first.
+// A visit opens a closed site for VISIT_MIN without removing the rule. The blocked
+// page makes you wait PAUSE_SECONDS first.
 
 export function visitsLeft(settings, host, now) {
-  if (settings.difficulty === STRICT) return 0;
   const visit = settings.visits[host];
   const used = visit?.date === dateKey(now) ? visit.used : 0;
   return Math.max(0, VISITS_PER_DAY - used);
-}
-
-/** What the blocked page asks for before a visit, in order. */
-export const visitSteps = (settings) => LEVELS[settings.difficulty].steps;
-
-/** Seconds to sit through before a visit. Unless it's easy, every visit that day takes longer. */
-export function visitWait(settings, host, now) {
-  const { wait, grows } = LEVELS[settings.difficulty];
-  return grows ? wait * (VISITS_PER_DAY - visitsLeft(settings, host, now) + 1) : wait;
 }
 
 export const isVisiting = (settings, host, now) => (settings.visits[host]?.until || 0) > now;
@@ -440,13 +429,12 @@ export function startVisit(guard, host, now) {
   const { settings } = guard;
   if (!isClosed(guard, host, now)) return guard;
   refuseWhileLocked(settings, now);
-  if (settings.difficulty === STRICT) throw new Error('Quick visits are turned off.');
   const left = visitsLeft(settings, host, now);
-  if (left <= 0) throw new Error('No quick visits left today.');
+  if (left <= 0) throw new Error(`You've opened it ${VISITS_PER_DAY} times today.`);
   const visit = {
     date: dateKey(now),
     used: VISITS_PER_DAY - left + 1,
-    until: now + settings.visitMin * 60 * 1000,
+    until: now + VISIT_MIN * 60 * 1000,
   };
   return { ...guard, settings: { ...settings, visits: { ...settings.visits, [host]: visit } } };
 }
@@ -459,22 +447,18 @@ export function endVisit(guard, host) {
   return { ...guard, settings: { ...settings, visits: { ...settings.visits, [host]: { ...visit, until: 0 } } } };
 }
 
-/** Stricter visit rules apply at once. Looser ones sit out the unblock wait. */
-export function setVisitRule(guard, rule, value, now) {
+/** A longer wait applies at once. A shorter one sits out the current wait. */
+export function setUnblockMin(guard, value, now) {
   const { settings } = guard;
-  const pendingVisitRules = { ...settings.pendingVisitRules };
-  delete pendingVisitRules[rule];
-  const isStricter = rule === 'difficulty' ? value >= settings[rule] : value <= settings[rule];
-  if (isStricter || !hasRules(guard)) {
-    return { ...guard, settings: { ...settings, [rule]: value, pendingVisitRules } };
+  if (value >= settings.unblockMin || !hasRules(guard)) {
+    return { ...guard, settings: { ...settings, unblockMin: value, pendingUnblockMin: null } };
   }
   refuseWhileLocked(settings, now);
-  if (settings.pendingVisitRules[rule]?.value === value) return guard; // the clock keeps running
-  pendingVisitRules[rule] = { value, at: now + unblockWaitMs(settings) };
-  return { ...guard, settings: { ...settings, pendingVisitRules } };
+  if (settings.pendingUnblockMin?.value === value) return guard; // the clock keeps running
+  return { ...guard, settings: { ...settings, pendingUnblockMin: { value, at: now + unblockWaitMs(settings) } } };
 }
 
-/** Minutes a day, 0 for no limit. Like visits, only a looser limit has to wait. */
+/** Minutes a day, 0 for no limit. Only a looser limit has to wait. */
 export function setLimit(guard, host, minutes, now) {
   const { settings } = guard;
   const current = settings.limits[host] || Infinity;
@@ -500,6 +484,37 @@ export function requestUnblock(guard, host, now) {
   return { ...guard, settings: { ...settings, pending: { ...settings.pending, [host]: readyAt } } };
 }
 
+/**
+ * The one choice people make per site: BLOCK, minutes a day, or 0 for no limit.
+ * Stricter is instant and can be undone for a minute, looser waits.
+ */
+export function setRule(guard, host, rule, now) {
+  const isBlocked = !!guard.blocked[host];
+  const limit = guard.settings.limits[host] || 0;
+  if (isBlocked) {
+    if (rule === BLOCK) return cancelUnblock(guard, host);
+    // The limit is there already once the block is gone.
+    return requestUnblock(setLimit(guard, host, rule, now), host, now);
+  }
+  const next = rule === BLOCK ? blockHost(guard, host) : setLimit(guard, host, rule, now);
+  const isStricter = rule === BLOCK || (rule || Infinity) < (limit || Infinity);
+  if (!isStricter) return next;
+  return { ...next, settings: { ...next.settings, undo: { host, limit, until: now + UNDO_MS } } };
+}
+
+/** Puts back what was there before the last stricter rule. Only ever a state from a minute ago. */
+export function undoRule(guard, now) {
+  const { undo } = guard.settings;
+  if (!undo || undo.until <= now) throw new Error("It's too late to undo this.");
+  refuseWhileLocked(guard.settings, now);
+  const { blocked, settings } = removeBlock(guard, undo.host);
+  const limits = { ...settings.limits, [undo.host]: undo.limit };
+  if (!undo.limit) delete limits[undo.host];
+  const pendingLimits = { ...settings.pendingLimits };
+  delete pendingLimits[undo.host];
+  return { ...guard, blocked, settings: { ...settings, limits, pendingLimits, undo: null } };
+}
+
 export function cancelUnblock(guard, host) {
   return { ...guard, settings: withoutPending(guard.settings, host) };
 }
@@ -522,18 +537,7 @@ export function lockBlocks(guard, until, now) {
   return {
     ...guard,
     settings: {
-      ...settings, lockUntil, visits, pending: {}, pendingVisitRules: {}, pendingLimits: {},
+      ...settings, lockUntil, visits, pending: {}, pendingLimits: {}, pendingUnblockMin: null, undo: null,
     },
   };
-}
-
-// ---------- Averages ----------
-
-/** Seconds a day on a site over the last 7 days, without today and days with no browsing. */
-export function siteAverage(history, host, now) {
-  const today = new Date(now);
-  const days = Array.from({ length: 7 }, (_, i) =>
-    history[dateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - i - 1).getTime())])
-    .filter((day) => day && Object.keys(day).length > 0);
-  return days.length ? days.reduce((sum, day) => sum + (day[host] || 0), 0) / days.length : 0;
 }

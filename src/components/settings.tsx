@@ -1,9 +1,9 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { buildBackup, buildCsv, dateKey, EASY, HARD, hasRules, MEDIUM, STRICT } from "../../public/core.js";
+import { buildBackup, buildCsv, dateKey } from "../../public/core.js";
 import {
   download, FOREVER, formatClock, Guard, History, importBackup, Message,
 } from "../lib/client";
-import { button, PendingChange, Select, SiteList } from "./controls";
+import { button, openTour, PendingChange, Select, SiteList } from "./controls";
 
 type Props = {
   guard: Guard;
@@ -13,16 +13,11 @@ type Props = {
   onImported: () => void;
 };
 
-const DIFFICULTIES = [
-  [EASY, "Easy", "10 seconds to visit, 1 minute to unblock."],
-  [MEDIUM, "Medium", "A reason and 30 seconds or more to visit, 5 minutes to unblock."],
-  [HARD, "Hard", "Also type out random letters to visit, 1 hour to unblock."],
-  [STRICT, "Strict", "No visits, 24 hours to unblock."],
+const UNBLOCK_WAITS = [
+  [5, "5 minutes"], [60, "1 hour"], [1440, "1 day"],
 ] as const;
-const DIFFICULTY_NAMES = DIFFICULTIES.map(([level, name]) => [level, name] as const);
-const VISIT_LENGTHS = [
-  [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"],
-] as const;
+const [SYSTEM, LIGHT, DARK] = [0, 1, 2];
+const THEMES = [[SYSTEM, "Same as system"], [LIGHT, "Light"], [DARK, "Dark"]] as const;
 const REMINDERS = [
   [0, "Off"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"],
 ] as const;
@@ -41,11 +36,21 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
   const { settings } = guard;
   const [dataStatus, setDataStatus] = useState("");
   const [canNotify, setCanNotify] = useState(true);
+  const [theme, setTheme] = useState<number>(() => ({ light: LIGHT, dark: DARK })[localStorage.theme as string] ?? SYSTEM);
+  const isInTab = window.location.hash === "#settings"; // restoring a backup opens settings in a tab
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     chrome.permissions.contains({ permissions: ["notifications"] }).then(setCanNotify);
   }, []);
+
+  const chooseTheme = (next: number) => {
+    setTheme(next);
+    if (next === SYSTEM) localStorage.removeItem("theme");
+    else localStorage.setItem("theme", next === DARK ? "dark" : "light");
+    const isDark = next === SYSTEM ? matchMedia("(prefers-color-scheme: dark)").matches : next === DARK;
+    document.documentElement.classList.toggle("dark", isDark);
+  };
 
   const listKey = settings.trackMode === "only" ? "only" : "ignored";
   const list = settings[listKey];
@@ -90,56 +95,39 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
 
   return (
     <div className="px-4 pb-1">
-      <Section title="Difficulty" note="How hard it is to get into a blocked website. You can visit each one 3 times a day.">
-        <div role="radiogroup" aria-label="Difficulty" className="-mx-2 -mt-2 space-y-0.5">
-          {DIFFICULTIES.map(([level, name, note]) => (
-            <button
-              key={level}
-              role="radio"
-              aria-checked={settings.difficulty === level}
-              onClick={() => onSend({ type: "setVisitRule", rule: "difficulty", value: level })}
-              className={`flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] ${settings.difficulty === level ? "bg-control" : "hover:bg-control"}`}
-            >
-              <span className={`mt-0.5 h-4 w-4 shrink-0 rounded-full ${settings.difficulty === level
-                ? "border-[5px] border-accent bg-white" : "border-2 border-switch"}`} />
-              <span>
-                <span className="text-sm font-medium text-ink">{name}</span>
-                <span className="mt-0.5 block leading-snug text-muted">{note}</span>
-              </span>
-            </button>
-          ))}
+      <div className="mb-6 space-y-3 rounded-2xl bg-card p-4">
+        <div>
+          <Select
+            label="Unblocking or raising a limit takes"
+            value={settings.unblockMin}
+            options={UNBLOCK_WAITS}
+            onChange={(value) => onSend({ type: "setUnblockMin", value })}
+          />
+          <PendingChange change={settings.pendingUnblockMin} options={UNBLOCK_WAITS} now={now} />
         </div>
-        <PendingChange change={settings.pendingVisitRules.difficulty} options={DIFFICULTY_NAMES} now={now} />
-        {settings.difficulty !== STRICT && (
-          <div className="mt-4">
-            <Select
-              label="Visit length"
-              value={settings.visitMin}
-              options={VISIT_LENGTHS}
-              onChange={(value) => onSend({ type: "setVisitRule", rule: "visitMin", value })}
-            />
-            <PendingChange change={settings.pendingVisitRules.visitMin} options={VISIT_LENGTHS} now={now} />
-          </div>
-        )}
-        {hasRules(guard) && (
-          <p className="mt-3 text-[13px] leading-snug text-muted">Making this easier takes as long as unblocking.</p>
-        )}
-      </Section>
+        <div>
+          <Select
+            label="Remind me to rest after"
+            value={settings.reminderMin}
+            options={REMINDERS}
+            onChange={setReminder}
+          />
+          {settings.reminderMin > 0 && !canNotify && (
+            <p className="mt-2 text-[13px] text-muted">
+              Chrome needs your permission to show reminders.{" "}
+              <button className="font-medium text-link hover:underline" onClick={askToNotify}>Allow</button>
+            </p>
+          )}
+        </div>
+        <Select label="Theme" value={theme} options={THEMES} onChange={chooseTheme} />
+      </div>
 
-      <Section title="Break reminders">
-        <Select
-          label="Remind me after browsing for"
-          value={settings.reminderMin}
-          options={REMINDERS}
-          onChange={setReminder}
-        />
-        {settings.reminderMin > 0 && !canNotify && (
-          <p className="mt-2 text-[13px] text-muted">
-            Chrome needs your permission to show reminders.{" "}
-            <button className="font-medium text-link hover:underline" onClick={askToNotify}>Allow</button>
-          </p>
-        )}
-      </Section>
+      <button className="mb-1 block px-1 py-1.5 text-[13px] font-medium text-link" onClick={openTour}>How ScreenTime works</button>
+      <details open={isInTab} className="group">
+        <summary className="mb-4 flex py-1.5 cursor-pointer list-none items-center gap-1 px-1 text-[13px] font-medium text-link">
+          <span className="group-open:hidden">More: tracking and your data</span>
+          <span className="hidden group-open:inline">Show less</span>
+        </summary>
 
       <Section title="Pause tracking" note="Blocks stay on, and websites with a daily limit still count.">
         {settings.pausedUntil > now ? (
@@ -204,6 +192,7 @@ export default function SettingsView({ guard, history, now, onSend, onImported }
         />
         {dataStatus && <p role="status" className="mt-2 text-[13px] text-muted">{dataStatus}</p>}
       </Section>
+      </details>
     </div>
   );
 }

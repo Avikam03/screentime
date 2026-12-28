@@ -1,5 +1,5 @@
 const names = [
-  'card', 'ink', 'muted', 'line', 'control', 'control-hover', 'raised', 'track', 'bar',
+  'page',  'card', 'ink', 'muted', 'line', 'control', 'control-hover', 'raised', 'track', 'bar',
   'bar-hover', 'switch', 'accent', 'link', 'danger', 'danger-text',
 ];
 

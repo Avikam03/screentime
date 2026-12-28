@@ -5,7 +5,7 @@ export { formatCountdown, formatDuration, formatLimit } from "../../public/core.
 export type Day = Record<string, number>;
 export type History = Record<string, Day>;
 
-export type VisitRule = "difficulty" | "visitMin";
+export type Rule = number | "block"; // minutes a day, 0 for no limit
 
 export type Settings = {
   trackMode: "all" | "only";
@@ -14,12 +14,13 @@ export type Settings = {
   reminderMin: number;
   lockUntil: number;
   pending: Record<string, number>;
-  difficulty: number;
-  visitMin: number;
-  pendingVisitRules: Partial<Record<VisitRule, { value: number; at: number }>>;
+  unblockMin: number;
+  pendingUnblockMin: { value: number; at: number } | null;
+  undo: { host: string; limit: number; until: number } | null;
   limits: Record<string, number>;
   pendingLimits: Record<string, { value: number; at: number }>;
   pausedUntil: number;
+  welcomed: boolean;
   visits: Record<string, { date: string; used: number; until: number }>;
 };
 
@@ -27,10 +28,10 @@ export type Settings = {
 export type Guard = { blocked: Record<string, boolean>; settings: Settings; attempts: Record<string, number> };
 
 export type Message =
-  | { type: "getState" }
-  | { type: "block" | "requestUnblock" | "cancelUnblock" | "confirmUnblock" | "endVisit"; host: string }
-  | { type: "setLimit"; host: string; minutes: number }
-  | { type: "setVisitRule"; rule: VisitRule; value: number }
+  | { type: "getState" | "undoRule" }
+  | { type: "confirmUnblock" | "endVisit"; host: string }
+  | { type: "setRule"; host: string; rule: Rule }
+  | { type: "setUnblockMin"; value: number }
   | { type: "lock"; until: number }
   | { type: "updateSettings"; changes: Partial<Settings> };
 

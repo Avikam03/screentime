@@ -1,44 +1,32 @@
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import { closedBy } from "../../public/core.js";
 import { findIcon } from "../../public/icon.js";
-import { formatClock, formatCountdown, formatDuration, formatLimit, Settings } from "../lib/client";
-import { LIMITS, PendingChange, Select } from "./controls";
+import { formatClock, formatCountdown, formatDuration, formatLimit, Guard, Message, Rule } from "../lib/client";
+import { Menu, RULES } from "./controls";
 
 type Props = {
   host: string;
   seconds: number;
   share: number; // 0..1 of the busiest site
-  blocked: boolean;
-  settings: Settings;
+  guard: Guard;
   isToday: boolean;
+  isHinted?: boolean; // points at the menu, in the tour
   spentToday: number;
-  average: number; // seconds a day over the last week
-  attempts: number; // times it was opened today while blocked
   now: number;
-  onBlock: () => void;
-  onRequestUnblock: () => void;
-  onCancelUnblock: () => void;
-  onConfirmUnblock: () => void;
-  onEndVisit: () => void;
-  onSetLimit: (minutes: number) => void;
+  onSend: (message: Message) => void;
 };
 
-export default function SiteRow(props: Props) {
-  const { host, seconds, share, blocked, settings, now } = props;
-  const [open, setOpen] = useState(false);
-  const [icon, setIcon] = useState<string>();
-  const locked = blocked && settings.lockUntil > now;
-  const readyAt = blocked ? settings.pending[host] : undefined;
+const link = "py-0.5 font-medium text-link hover:underline"; // tall enough to hit
+
+/** One website: its time, and one menu that decides how much of it is okay. */
+export default function SiteRow({ host, seconds, share, guard, isToday, isHinted, spentToday, now, onSend }: Props) {
+  const { settings } = guard;
+  const [icon, setIcon] = useState<string | null>(null);
+  const blocked = !!guard.blocked[host];
   const limit = settings.limits[host] ?? 0;
-  const reached = props.isToday && limit > 0 && seconds >= limit * 60;
-  const guard = { blocked: { [host]: blocked }, settings, spent: { [host]: props.spentToday } };
-  const reason = closedBy({ ...guard, settings: { ...settings, visits: {} } }, host, now);
-  const visitUntil = reason ? settings.visits[host]?.until ?? 0 : 0;
-  const notes = props.isToday && visitUntil <= now ? [
-    reason === "limit" && "Limit reached, blocked until tomorrow",
-    props.attempts > 0 && `Tried to open ${props.attempts === 1 ? "once" : `${props.attempts} times`} today`,
-  ].filter(Boolean) : [];
-  const ready = readyAt !== undefined && now >= readyAt;
+  const locked = settings.lockUntil > now;
+  const rule: Rule = blocked ? "block" : limit;
+  const setRule = (next: Rule) => onSend({ type: "setRule", host, rule: next });
 
   useEffect(() => {
     let current = true;
@@ -46,90 +34,85 @@ export default function SiteRow(props: Props) {
     return () => { current = false; };
   }, [host]);
 
+  // With a limit the bar fills up towards it, otherwise it compares websites.
+  const isUsedUp = limit > 0 && !blocked && seconds >= limit * 60;
+  const filled = limit > 0 && isToday ? Math.min(1, seconds / (limit * 60)) : share;
+
   return (
-    <li className="px-4 py-3">
+    <li className="py-4">
       <div className="flex items-center gap-3">
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-control">
-          <img src={icon} width={20} height={20} alt="" className="h-5 w-5 drop-shadow-[0_0_1px_var(--muted)]" />
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center">
+          {icon
+            ? <img src={icon} width={24} height={24} alt="" className="h-6 w-6 rounded-md drop-shadow-[0_0_1px_var(--muted)]" />
+            : <span aria-hidden="true" className="flex h-7 w-7 items-center justify-center rounded-lg bg-control text-[13px] font-semibold uppercase text-muted">{host[0]}</span>}
         </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-3">
-            <button
-              aria-expanded={open}
-              aria-label={`${host}, daily limit`}
-              onClick={() => setOpen(!open)}
-              className="group flex min-w-0 items-center gap-1 text-sm font-medium text-ink"
-            >
-              <span className="truncate" title={host}>{host}</span>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
-                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-                className={`shrink-0 text-muted transition-transform group-hover:text-ink ${open ? "rotate-180" : ""}`}>
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-            <span className={`shrink-0 text-sm tabular-nums ${reached ? "font-medium text-danger-text" : "text-ink"}`}>
-              {formatDuration(seconds)}{props.isToday && limit > 0 && ` of ${formatLimit(limit)}`}
-            </span>
-          </div>
-          <div className="mt-2 h-1.5 rounded-full bg-track">
-            <div className="h-1.5 rounded-full bg-accent" style={{ width: `${share * 100}%` }} />
-          </div>
-        </div>
-        <button
-          role="switch"
-          aria-checked={reason !== null}
-          aria-label={`Block ${host}`}
-          title={locked ? `Locked until ${formatClock(settings.lockUntil)}` : reason === "limit" ? "Daily limit reached" : undefined}
-          disabled={locked || readyAt !== undefined || reason === "limit"}
-          onClick={blocked ? props.onRequestUnblock : props.onBlock}
-          className={`relative ml-1 h-[22px] w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-            reason ? "bg-danger" : "bg-switch"
-          }`}
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={host}>{host}</span>
+        {!blocked && (
+          <span aria-hidden="true" className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-track">
+            <span className={`block h-full rounded-full ${isUsedUp && isToday ? "bg-switch" : "bg-accent"}`} style={{ width: `${filled * 100}%` }} />
+          </span>
+        )}
+        <span className="w-[62px] shrink-0 whitespace-nowrap text-right text-sm tabular-nums text-ink">{formatDuration(seconds)}</span>
+        <Menu
+          label={`Limit for ${host}`}
+          value={rule}
+          isSet={rule !== 0}
+          className={`w-[124px] ${isHinted ? "hint" : ""}`}
+          disabled={blocked && locked}
+          title={blocked && locked ? `Locked in until ${formatClock(settings.lockUntil)}` : undefined}
+          onChange={(next) => setRule(next === "block" ? "block" : Number(next))}
         >
-          <span
-            className={`absolute left-0.5 top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform ${
-              reason ? "translate-x-3.5" : ""
-            }`}
-          />
-        </button>
+          {RULES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+          {/* Older versions offered more limits. */}
+          {limit > 0 && !RULES.some(([value]) => value === limit) && <option value={limit}>{formatLimit(limit)} a day</option>}
+          <option value="block">Blocked</option>
+        </Menu>
       </div>
-
-      {open && (
-        <div className="mt-3 pl-12">
-          <Select label="Daily limit" value={limit} options={LIMITS} onChange={props.onSetLimit} />
-          <PendingChange change={settings.pendingLimits[host]} options={LIMITS} now={now} />
-          {props.average >= 60 && (
-            <p className="mt-2 text-[13px] text-muted">You average {formatDuration(props.average)} a day here.</p>
-          )}
-        </div>
-      )}
-
-      {notes.length > 0 && <p className="mt-2 pl-12 text-[13px] text-muted">{notes.join(" · ")}</p>}
-
-      {visitUntil > now && (
-        <div className="mt-3 flex items-center justify-between gap-3 pl-12 text-[13px]">
-          <span className="tabular-nums text-muted">Open for {formatCountdown(visitUntil - now)}</span>
-          <button className="font-medium text-link hover:underline" onClick={props.onEndVisit}>Block now</button>
-        </div>
-      )}
-
-      {readyAt !== undefined && (
-        <div className="mt-3 flex items-center justify-between gap-3 pl-12 text-[13px]">
-          <span className="tabular-nums text-muted">
-            {ready ? "Still want to unblock it?" : `You can unblock in ${formatCountdown(readyAt - now)}`}
-          </span>
-          <span className="flex shrink-0 gap-3">
-            {ready && (
-              <button className="text-muted hover:text-ink" onClick={props.onConfirmUnblock}>
-                Unblock
-              </button>
-            )}
-            <button className="font-medium text-link hover:underline" onClick={props.onCancelUnblock}>
-              Keep blocked
-            </button>
-          </span>
-        </div>
-      )}
+      <Status host={host} guard={guard} spentToday={spentToday} now={now} onSend={onSend} onKeep={() => setRule(rule)} />
     </li>
   );
+}
+
+/** At most one line: the thing about this website that matters right now. */
+function Status({ host, guard, spentToday, now, onSend, onKeep }: Pick<Props, "host" | "guard" | "spentToday" | "now" | "onSend"> & {
+  onKeep: () => void;
+}) {
+  const { settings } = guard;
+  const blocked = !!guard.blocked[host];
+  const readyAt = blocked ? settings.pending[host] : undefined;
+  const change = blocked ? undefined : settings.pendingLimits[host];
+  const visitUntil = settings.visits[host]?.until ?? 0;
+  const keep = <button className={link} onClick={onKeep}>{blocked ? "Keep blocked" : "Keep limit"}</button>;
+
+  const line = (text: string, actions?: ReactNode) => (
+    <div className="flex items-center gap-3 pl-10 pt-0.5 text-[13px] leading-5">
+      <span className="tabular-nums text-muted">{text}</span>
+      {actions}
+    </div>
+  );
+
+  if (readyAt !== undefined && readyAt > now) return line(`You can unblock in ${formatCountdown(readyAt - now)}`, keep);
+  if (readyAt !== undefined) {
+    return line("Still want to unblock it?", (
+      <>
+        <button className="py-0.5 text-muted hover:text-ink" onClick={() => onSend({ type: "confirmUnblock", host })}>Unblock</button>
+        {keep}
+      </>
+    ));
+  }
+  if (change) {
+    return line(`${change.value ? `Changes to ${formatLimit(change.value)} a day` : "Limit ends"} in ${formatCountdown(change.at - now)}`, keep);
+  }
+  if (settings.undo?.host === host) {
+    return line(blocked ? "Blocked from now on" : "Limit set", (
+      <button className={link} onClick={() => onSend({ type: "undoRule" })}>Undo</button>
+    ));
+  }
+  if (visitUntil > now) {
+    return line(`Open for ${formatCountdown(visitUntil - now)}`, (
+      <button className={link} onClick={() => onSend({ type: "endVisit", host })}>Close now</button>
+    ));
+  }
+  const isUsedUp = closedBy({ blocked: guard.blocked, settings, spent: { [host]: spentToday } }, host, now) === "limit";
+  return isUsedUp ? line("Time's up, opens again tomorrow") : null;
 }

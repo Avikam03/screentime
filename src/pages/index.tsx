@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dateKey, dayTotal, hasRules, hostFromInput, monthDates, monthOffset, settleSettings, siteAverage, sumDays, weekDates, weekOffset } from "../../public/core.js";
-import { LockCountdown, LockPicker } from "../components/lock";
+import { dateKey, dayTotal, hasRules, hostFromInput, monthDates, monthOffset, settleSettings, sumDays, weekDates, weekOffset } from "../../public/core.js";
+import { LockButton, LockCountdown, LockPicker } from "../components/lock";
 import SettingsView from "../components/settings";
 import SiteRow from "../components/siterow";
 import UsageGraph from "../components/usagegraph";
+import WelcomeNote from "../components/welcomenote";
 import {
   FOREVER, formatClock, formatDate, formatDuration, Guard, History, loadHistory, Message, refreshMs, send,
 } from "../lib/client";
@@ -22,9 +23,6 @@ function Icon({ path }: { path: string }) {
 const ICONS = {
   left: "M15 5l-7 7 7 7",
   right: "M9 5l7 7-7 7",
-  moon: "M20.35 15.35A9 9 0 018.65 3.65 9 9 0 1020.35 15.35z",
-  sun: "M12 3v1m0 16v1m9-9h-1M4 12H3m15.36 6.36l-.7-.7M6.34 6.34l-.7-.7m12.72 0l-.7.7M6.34 17.66l-.7.7M16 12a4 4 0 11-8 0 4 4 0 018 0z",
-  lock: "M7 11V8a5 5 0 0110 0v3M6 11h12a1 1 0 011 1v7a1 1 0 01-1 1H6a1 1 0 01-1-1v-7a1 1 0 011-1z",
   settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
 };
 
@@ -39,7 +37,6 @@ export default function Home() {
   const [offset, setOffset] = useState(0); // weeks, or months in the month view
   const [selected, setSelected] = useState<string | null>(() => dateKey(Date.now()));
   const [query, setQuery] = useState("");
-  const [dark, setDark] = useState(false);
   const search = useRef<HTMLInputElement>(null);
 
   const reload = useCallback(async () => setHistory(await loadHistory()), []);
@@ -57,7 +54,6 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    setDark(document.documentElement.classList.contains("dark"));
     if (window.location.hash === "#settings") setView("settings");
 
     // getState also makes the worker count the time up to this moment.
@@ -101,9 +97,16 @@ export default function Home() {
   const isCurrent = selected ? selected === today : offset === 0;
   const text = query.trim().toLowerCase();
   const typedHost = hostFromInput(query);
-  const hosts = Array.from(new Set([...Object.keys(usage), ...(isCurrent ? [...Object.keys(blocked), ...Object.keys(limits)] : [])]))
+  const hasRule = (host: string) => !!blocked[host] || !!limits[host];
+  // Past dates leave out websites that only have a rule, unless one is typed: it can't be added twice.
+  const ruled = [...Object.keys(blocked), ...Object.keys(limits)].filter((host) => isCurrent || host === typedHost);
+  const hosts = Array.from(new Set([...Object.keys(usage), ...ruled]))
     .filter((host) => host.includes(text) || host === typedHost)
     .sort((a, b) => (usage[b] ?? 0) - (usage[a] ?? 0));
+  const groups: [string, string[]][] = [
+    ["Limited and blocked", hosts.filter(hasRule)],
+    [hosts.some(hasRule) ? "Other websites" : "Websites", hosts.filter((host) => !hasRule(host))],
+  ];
   const busiest = Math.max(1, ...Object.values(usage));
   const isNew = Object.keys(history ?? {}).length === 0;
 
@@ -134,12 +137,6 @@ export default function Home() {
     }
   };
 
-  const toggleTheme = () => {
-    document.documentElement.classList.toggle("dark", !dark);
-    localStorage.setItem("theme", dark ? "light" : "dark");
-    setDark(!dark);
-  };
-
   const heading = selected === null
     ? isMonth ? offset === 0 ? "This month" : "Month total" : offset === 0 ? "This week" : "Week total"
     : selected === today ? "Today" : formatDate(selected, { weekday: "long", month: "short", day: "numeric" });
@@ -158,7 +155,7 @@ export default function Home() {
       <header className="flex items-center justify-between px-4 pb-3 pt-4">
         {view === "settings" ? (
           <button onClick={() => setView("usage")} className="flex items-center gap-1 rounded-lg p-1 pr-2 text-base font-semibold text-ink hover:bg-control">
-            <Icon path={ICONS.left} />Settings
+            <Icon path={ICONS.left} /><h1>Settings</h1>
           </button>
         ) : (
           <div className="flex rounded-lg bg-control-hover p-0.5 text-[13px]">
@@ -176,13 +173,8 @@ export default function Home() {
         )}
         <div className="flex">
           {view === "usage" && canLock && (
-            <button onClick={() => setIsLocking(!isLocking)} aria-expanded={isLocking} aria-label="Lock blocks" title="Lock blocks" className={iconButton}>
-              <Icon path={ICONS.lock} />
-            </button>
+            <LockButton isOpen={isLocking} onClick={() => setIsLocking(!isLocking)} />
           )}
-          <button onClick={toggleTheme} aria-label={dark ? "Use light theme" : "Use dark theme"} className={iconButton}>
-            <Icon path={dark ? ICONS.sun : ICONS.moon} />
-          </button>
           {view === "usage" && (
             <button onClick={() => setView("settings")} aria-label="Settings" className={iconButton}>
               <Icon path={ICONS.settings} />
@@ -197,6 +189,7 @@ export default function Home() {
         <SettingsView guard={guard} history={history} now={now} onSend={onSend} onImported={reload} />
       ) : (
         <div className="px-4 pb-4">
+          <WelcomeNote guard={guard} onSend={onSend} />
           {lockUntil > now && <LockCountdown until={lockUntil} now={now} />}
           {isLocking && canLock && (
             <LockPicker
@@ -218,30 +211,29 @@ export default function Home() {
           )}
           {!isNew && (
             <section aria-label="Screen time" className="mb-4 rounded-2xl bg-card px-4 pb-3 pt-2">
-              <div className="-mx-1 flex items-center justify-between">
-                <button className={`${iconButton}`} disabled={!hasEarlier} onClick={() => goTo(offset - 1)} aria-label={isMonth ? "Previous month" : "Previous week"}>
-                  <Icon path={ICONS.left} />
-                </button>
-                <span className="text-[13px] font-medium text-ink">
-                  {isMonth
-                    ? formatDate(dates[0], { month: "long", year: "numeric" })
-                    : `${formatDate(dates[0], { month: "short", day: "numeric" })} – ${formatDate(dates[6], { month: "short", day: "numeric" })}`}
-                </span>
-                <button className={`${iconButton}`} disabled={offset === 0} onClick={() => goTo(offset + 1)} aria-label={isMonth ? "Next month" : "Next week"}>
-                  <Icon path={ICONS.right} />
-                </button>
-              </div>
-              <div className="mb-5 mt-2 flex items-end justify-between">
-                <div>
+              <div className="mb-4 flex items-start justify-between">
+                <div className="pt-1.5">
                   <h1 className="text-[13px] text-muted">{heading}</h1>
-                  <p className="text-[34px] font-semibold leading-tight tracking-tight text-ink">{formatDuration(total)}</p>
+                  <p className="text-[28px] font-semibold leading-tight tracking-tight text-ink">{formatDuration(total)}</p>
                 </div>
-                <p className="pb-1.5 text-right text-[13px] text-muted">
-                  Daily average<br />
-                  <span className="text-sm font-medium tabular-nums text-ink">
-                    {formatDuration(countedDays ? totals.reduce((a, b) => a + b, 0) / countedDays : 0)}
-                  </span>
-                </p>
+                <div className="-mr-2 text-right text-[13px]">
+                  <div className="flex items-center">
+                    <button className={iconButton} disabled={!hasEarlier} onClick={() => goTo(offset - 1)} aria-label={isMonth ? "Previous month" : "Previous week"}>
+                      <Icon path={ICONS.left} />
+                    </button>
+                    <span className="font-medium text-ink">
+                      {isMonth
+                        ? formatDate(dates[0], { month: "long", year: "numeric" })
+                        : `${formatDate(dates[0], { month: "short", day: "numeric" })} – ${formatDate(dates[6], { month: "short", day: "numeric" })}`}
+                    </span>
+                    <button className={iconButton} disabled={offset === 0} onClick={() => goTo(offset + 1)} aria-label={isMonth ? "Next month" : "Next week"}>
+                      <Icon path={ICONS.right} />
+                    </button>
+                  </div>
+                  <p className="pr-2 tabular-nums text-muted">
+                    {formatDuration(countedDays ? totals.reduce((a, b) => a + b, 0) / countedDays : 0)} a day on average
+                  </p>
+                </div>
               </div>
               <UsageGraph dates={dates} totals={totals} today={today} selected={selected} onSelect={showDay} />
             </section>
@@ -251,16 +243,16 @@ export default function Home() {
             ref={search}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search, or type a website to block or limit"
-            aria-label="Search websites, or type one to block or limit"
+            placeholder="Search, or type a website to add"
+            aria-label="Search websites, or type one to add"
             className="w-full rounded-xl bg-card px-4 py-3 text-sm text-ink placeholder:text-muted"
           />
 
           {typedHost && !hosts.includes(typedHost) && (
             <div className="mt-2">
               {([
-                [blocked[typedHost] ? `${typedHost} is already blocked` : `Block ${typedHost}`, { type: "block", host: typedHost }],
-                [`Limit ${typedHost} to 30 minutes a day`, { type: "setLimit", host: typedHost, minutes: 30 }],
+                [`Limit ${typedHost} to 30 min a day`, { type: "setRule", host: typedHost, rule: 30 }],
+                [`Block ${typedHost}`, { type: "setRule", host: typedHost, rule: "block" }],
               ] as [string, Message][]).map(([label, message]) => (
                 <button
                   key={label}
@@ -274,35 +266,26 @@ export default function Home() {
           )}
 
           {hosts.length > 0 ? (
-            <>
-              <div className="mb-2 mt-5 flex justify-between px-1">
-                <h2 className="text-[15px] font-semibold text-ink">Websites</h2>
-                <span className="self-end pr-3 text-[13px] text-muted">Block</span>
-              </div>
-              <ul className="rounded-2xl bg-card py-1.5">
-                {hosts.map((host) => (
-                  <SiteRow
-                    key={host}
-                    host={host}
-                    seconds={usage[host] ?? 0}
-                    share={(usage[host] ?? 0) / busiest}
-                    blocked={!!blocked[host]}
-                    settings={guard.settings}
-                    isToday={selected === today}
-                    spentToday={history[today]?.[host] ?? 0}
-                    average={siteAverage(history, host, now)}
-                    attempts={guard.attempts[host] ?? 0}
-                    now={now}
-                    onBlock={() => onSend({ type: "block", host })}
-                    onRequestUnblock={() => onSend({ type: "requestUnblock", host })}
-                    onCancelUnblock={() => onSend({ type: "cancelUnblock", host })}
-                    onConfirmUnblock={() => onSend({ type: "confirmUnblock", host })}
-                    onEndVisit={() => onSend({ type: "endVisit", host })}
-                    onSetLimit={(minutes) => onSend({ type: "setLimit", host, minutes })}
-                  />
-                ))}
-              </ul>
-            </>
+            groups.map(([title, items]) => items.length > 0 && (
+              <section key={title}>
+                <h2 className="mb-2 mt-5 px-1 text-[15px] font-semibold text-ink">{title}</h2>
+                <ul className="divide-y divide-line rounded-2xl bg-card px-4">
+                  {items.map((host) => (
+                    <SiteRow
+                      key={host}
+                      host={host}
+                      seconds={usage[host] ?? 0}
+                      share={(usage[host] ?? 0) / busiest}
+                      guard={guard}
+                      isToday={selected === today}
+                      spentToday={history[today]?.[host] ?? 0}
+                      now={now}
+                      onSend={onSend}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))
           ) : !typedHost && (
             <div className="py-8 text-center text-sm text-muted">
               {query ? "No websites match." : isNew ? "Websites you visit will show up here." : "No browsing recorded."}

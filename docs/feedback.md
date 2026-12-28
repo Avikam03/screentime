@@ -29,7 +29,7 @@ Responses by the version that was live that day. A response can have more than o
 | `time-limit` wanted one per site | 14 | 1 | 5 | 20 | Daily limits in 1.2.0 |
 | `not-working` no details | 6 | 12 | 1 | 19 | Mostly 1.0.12, see below |
 | `nothing-recorded` | 1 | 8 | 0 | 9 | Fixed in 1.0.13 |
-| `hard-to-use` | 3 | 2 | 2 | 7 | First screen in 1.2.0, to be confirmed |
+| `hard-to-use` | 3 | 2 | 2 | 7 | Welcome page and one menu per website after 1.2.1, see [research.md](research.md), to be confirmed |
 | `history-export` | 1 | 1 | 4 | 6 | Past weeks and export in 1.1.0, months in 1.2.0 |
 | `closes-tabs` | 1 | 1 | 1 | 3 | Blocked page in 1.1.0 |
 | `privacy` | 2 | 1 | 0 | 3 | Open |

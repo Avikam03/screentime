@@ -6,7 +6,9 @@
 - `tests/e2e/`: drives the built extension in the installed Chrome. Run with `npm run test:e2e` after `./build.sh`.
 - `public/background.js`: the service worker. The only code that writes usage, blocks and settings.
 - `public/blocked.*`: the page shown instead of a blocked website.
-- `src/`: the popup. It reads history from storage and sends messages to the worker for everything else.
+- `src/components/tour/`: the tour on the welcome page. It uses the popup's own components and the rules in
+  `core.js` on made-up data, and never messages the worker.
+- `src/`: the popup, and the welcome page that opens after installing. They read history from storage and send messages to the worker for everything else.
 
 ## Tracking
 
@@ -54,29 +56,24 @@ belong to, which older versions could record.
 
 Tabs on a blocked website are sent to `blocked.html`, which returns to the page once it is unblocked.
 
-- Blocking is instant. Unblocking starts a wait, then has to be confirmed within 24 hours. The
-  request is stored in the settings, so closing or switching tabs doesn't affect it.
-- A quick visit opens a blocked website for 2, 5 or 10 minutes without removing the block. Each
-  website gets 3 a day. `visits` in the settings holds the count and the end time, and an
-  alarm closes the website on time.
-- The difficulty (`LEVELS` in `core.js`) is one choice that decides both. The wait before a visit only runs while the tab is in front. The reason isn't stored.
-
-  | Difficulty | A visit asks for | Then waits | Unblocking takes |
-  |---|---|---|---|
-  | Easy | nothing | 10 seconds | 1 minute |
-  | Medium (default) | a reason | 30 seconds times the number of the visit | 5 minutes |
-  | Hard | a reason and typing out random letters | 60 seconds times the number of the visit | 1 hour |
-  | Strict | no visits | | 24 hours |
-
-- 1.1.0 had a setting for the unblock wait. Until a difficulty is picked, `settleSettings` uses the easiest
-  one that waits at least as long.
-- Stricter visit rules apply at once. Looser ones apply after the current unblock wait has passed.
+- Each website has one rule: no limit, minutes a day, or blocked (`setRule` in `core.js`). Why it's this
+  simple is in [docs/research.md](docs/research.md).
+- Stricter rules apply at once and can be undone for a minute. `undo` in the settings holds what was there
+  before, so undoing never leads to anything looser than a minute ago.
+- Looser rules wait, 5 minutes unless the setting says 1 hour or 1 day. A limit then changes by itself.
+  Unblocking has to be confirmed within 24 hours. The request is stored in the settings, so closing or
+  switching tabs doesn't affect it. Shortening the wait takes as long as the current one.
+- A visit opens a closed website for 2 minutes without removing the rule, 3 times a day per website, after
+  a pause of 10 seconds that only runs while the tab is in front. `visits` in the settings holds the
+  count and the end time, and an alarm closes the website on time.
+- Settings from older versions are converted by `upgradeSettings`. The 4 difficulties of 1.2 become a wait
+  that is at least as long: Easy and Medium 5 minutes, Hard 1 hour, Strict 1 day.
 - A daily limit closes a website for the rest of the day once today's time, on all devices, reaches it.
   The time is counted first and limits are checked right after, and an alarm wakes the worker at the
-  moment the limit is due. Lowering a limit applies at once, raising or removing it waits.
+  moment the limit is due. The toolbar icon counts down the last 5 minutes. Lowering a limit applies at once, raising or removing it waits.
 - Trying to open a closed website adds to today's count in `screentime_attempts`. Tabs that were already
   open when a block began don't count.
-- A lock refuses every unblock and quick visit until it ends, and ends visits already running. It can
+- Locking in (`lockUntil`, "Lock in" in the UI) refuses every unblock and visit until it ends, and ends visits already running. It can
   be extended but not shortened.
 
 Someone can still disable or remove the extension in Chrome. Extensions can't prevent that.
