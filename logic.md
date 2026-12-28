@@ -3,6 +3,7 @@
 ## Files
 
 - `public/core.js`: pure logic (hosts, dates, merging, unblock rules). Tested by `npm test`.
+- `tests/e2e/`: drives the built extension in the installed Chrome. Run with `npm run test:e2e` after `./build.sh`.
 - `public/background.js`: the service worker. The only code that writes usage, blocks and settings.
 - `public/blocked.*`: the page shown instead of a blocked website.
 - `src/`: the popup. It reads history from storage and sends messages to the worker for everything else.
@@ -53,7 +54,8 @@ belong to, which older versions could record.
 
 Tabs on a blocked website are sent to `blocked.html`, which returns to the page once it is unblocked.
 
-- Blocking is instant. Unblocking starts a wait, then has to be confirmed within 10 minutes.
+- Blocking is instant. Unblocking starts a wait, then has to be confirmed within 24 hours. The
+  request is stored in the settings, so closing or switching tabs doesn't affect it.
 - A quick visit opens a blocked website for 2, 5 or 10 minutes without removing the block. Each
   website gets 3 a day. `visits` in the settings holds the count and the end time, and an
   alarm closes the website on time.

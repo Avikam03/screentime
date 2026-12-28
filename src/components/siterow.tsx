@@ -11,6 +11,7 @@ type Props = {
   blocked: boolean;
   settings: Settings;
   isToday: boolean;
+  spentToday: number;
   average: number; // seconds a day over the last week
   attempts: number; // times it was opened today while blocked
   now: number;
@@ -30,7 +31,7 @@ export default function SiteRow(props: Props) {
   const readyAt = blocked ? settings.pending[host] : undefined;
   const limit = settings.limits[host] ?? 0;
   const reached = props.isToday && limit > 0 && seconds >= limit * 60;
-  const guard = { blocked: { [host]: blocked }, settings, spent: { [host]: props.isToday ? seconds : 0 } };
+  const guard = { blocked: { [host]: blocked }, settings, spent: { [host]: props.spentToday } };
   const reason = closedBy({ ...guard, settings: { ...settings, visits: {} } }, host, now);
   const visitUntil = reason ? settings.visits[host]?.until ?? 0 : 0;
   const notes = props.isToday && visitUntil <= now ? [
@@ -117,7 +118,7 @@ export default function SiteRow(props: Props) {
           <span className="tabular-nums text-muted">
             {ready ? "Still want to unblock it?" : `You can unblock in ${formatCountdown(readyAt - now)}`}
           </span>
-          <span className="flex gap-3">
+          <span className="flex shrink-0 gap-3">
             {ready && (
               <button className="text-muted hover:text-ink" onClick={props.onConfirmUnblock}>
                 Unblock

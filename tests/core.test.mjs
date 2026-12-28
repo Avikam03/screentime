@@ -81,8 +81,13 @@ test('unblocking takes a wait and then a confirmation', () => {
   // Asking again must not restart the clock.
   assert.equal(core.requestUnblock(asked, 'youtube.com', MIN), asked);
   assert.deepEqual(core.confirmUnblock(asked, 'youtube.com', 5 * MIN).blocked, {});
-  // Unconfirmed requests expire.
-  assert.deepEqual(core.settleSettings(asked.settings, 16 * MIN).pending, {});
+  // Someone who comes back later can still confirm, but not days later.
+  assert.ok(core.settleSettings(asked.settings, 23 * 60 * MIN).pending['youtube.com']);
+  assert.deepEqual(core.settleSettings(asked.settings, 25 * 60 * MIN).pending, {});
+  // Two tabs can confirm the same request.
+  const open = core.confirmUnblock(asked, 'youtube.com', 5 * MIN);
+  assert.equal(core.confirmUnblock(open, 'youtube.com', 6 * MIN), open);
+  assert.throws(() => core.confirmUnblock(guard(), 'youtube.com', 0), /Ask to unblock/);
   const strict = core.requestUnblock(guard({ difficulty: core.STRICT }), 'youtube.com', 0);
   assert.equal(strict.settings.pending['youtube.com'], 24 * 60 * MIN);
 });
@@ -167,6 +172,11 @@ test('quick visits cannot be used to get around a block', () => {
   assert.equal(core.isClosed(locked, 'youtube.com', day), true);
   assert.throws(() => core.startVisit(locked, 'youtube.com', day), /locked/);
   assert.throws(() => core.setVisitRule(locked, 'visitMin', 10, day), /locked/);
+  // Asking for the same change again must not restart its wait.
+  assert.equal(core.setVisitRule(raised, 'visitMin', 10, day + MIN), raised);
+  // A site that is only over its limit closes too when it gets blocked during a visit.
+  const limited = core.startVisit({ ...guard({ limits: { 'x.com': 1 } }, {}), spent: { 'x.com': 60 } }, 'x.com', day);
+  assert.equal(core.isClosed(core.blockHost(limited, 'x.com'), 'x.com', day), true);
   // Unblocking and blocking again closes the site and keeps the count.
   const unblocked = core.confirmUnblock(core.requestUnblock(open, 'youtube.com', day), 'youtube.com', day + 5 * MIN);
   const again = core.blockHost(unblocked, 'youtube.com');

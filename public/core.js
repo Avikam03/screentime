@@ -5,7 +5,9 @@ export const HEARTBEAT_MS = 30 * 1000;
 // If we haven't heard from Chrome for longer than this, the machine was asleep
 // or Chrome was suspended, so the gap is not screen time.
 export const MAX_GAP_MS = 150 * 1000;
-export const UNBLOCK_WINDOW_MS = 10 * 60 * 1000;
+// How long a finished wait can still be confirmed. Long enough to come back to after
+// closing the tab or the laptop, but not a way to keep a block open for good.
+export const UNBLOCK_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const DAY_SECONDS = 24 * 60 * 60;
 const DAY_PREFIX = 'day_';
@@ -377,10 +379,13 @@ function withoutPending(settings, host) {
 }
 
 export function blockHost(guard, host) {
+  if (guard.blocked[host]) return guard; // keeps a request to unblock it
+  // A visit past a daily limit may be running, and a new block closes the site at once.
+  const { settings } = endVisit(guard, host);
   return {
     ...guard,
     blocked: { ...guard.blocked, [host]: true },
-    settings: withoutPending(guard.settings, host),
+    settings: withoutPending(settings, host),
   };
 }
 
@@ -464,6 +469,7 @@ export function setVisitRule(guard, rule, value, now) {
     return { ...guard, settings: { ...settings, [rule]: value, pendingVisitRules } };
   }
   refuseWhileLocked(settings, now);
+  if (settings.pendingVisitRules[rule]?.value === value) return guard; // the clock keeps running
   pendingVisitRules[rule] = { value, at: now + unblockWaitMs(settings) };
   return { ...guard, settings: { ...settings, pendingVisitRules } };
 }
@@ -480,6 +486,7 @@ export function setLimit(guard, host, minutes, now) {
     return { ...guard, settings: { ...settings, limits, pendingLimits } };
   }
   refuseWhileLocked(settings, now);
+  if (settings.pendingLimits[host]?.value === minutes) return guard;
   pendingLimits[host] = { value: minutes, at: now + unblockWaitMs(settings) };
   return { ...guard, settings: { ...settings, pendingLimits } };
 }
@@ -498,9 +505,11 @@ export function cancelUnblock(guard, host) {
 }
 
 export function confirmUnblock(guard, host, now) {
+  if (!guard.blocked[host]) return guard; // already confirmed in another tab
   refuseWhileLocked(guard.settings, now);
   const readyAt = guard.settings.pending[host];
-  if (!readyAt || now < readyAt) throw new Error('The wait is not over yet.');
+  if (!readyAt) throw new Error('This request is gone. Ask to unblock it again.');
+  if (now < readyAt) throw new Error('The wait is not over yet.');
   return removeBlock(guard, host);
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dateKey, dayTotal, hasRules, hostFromInput, monthDates, monthOffset, siteAverage, sumDays, weekDates, weekOffset } from "../../public/core.js";
+import { dateKey, dayTotal, hasRules, hostFromInput, monthDates, monthOffset, settleSettings, siteAverage, sumDays, weekDates, weekOffset } from "../../public/core.js";
 import { LockCountdown, LockPicker } from "../components/lock";
 import SettingsView from "../components/settings";
 import SiteRow from "../components/siterow";
@@ -30,7 +30,7 @@ const ICONS = {
 
 export default function Home() {
   const [history, setHistory] = useState<History | null>(null);
-  const [guard, setGuard] = useState<Guard | null>(null);
+  const [loaded, setGuard] = useState<Guard | null>(null);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [view, setView] = useState<"usage" | "settings">("usage");
@@ -80,6 +80,8 @@ export default function Home() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // Changes can come due between refreshes.
+  const guard = loaded && { ...loaded, settings: settleSettings(loaded.settings, now) as Guard["settings"] };
   const today = dateKey(now);
   const dates = useMemo(() => (isMonth ? monthDates : weekDates)(offset, now), [isMonth, offset, today]); // eslint-disable-line react-hooks/exhaustive-deps
   const totals = dates.map((date) => dayTotal(history?.[date]));
@@ -98,11 +100,11 @@ export default function Home() {
   const pausedUntil = guard?.settings.pausedUntil ?? 0;
   const isCurrent = selected ? selected === today : offset === 0;
   const text = query.trim().toLowerCase();
+  const typedHost = hostFromInput(query);
   const hosts = Array.from(new Set([...Object.keys(usage), ...(isCurrent ? [...Object.keys(blocked), ...Object.keys(limits)] : [])]))
-    .filter((host) => host.includes(text))
+    .filter((host) => host.includes(text) || host === typedHost)
     .sort((a, b) => (usage[b] ?? 0) - (usage[a] ?? 0));
   const busiest = Math.max(1, ...Object.values(usage));
-  const typedHost = hostFromInput(query);
   const isNew = Object.keys(history ?? {}).length === 0;
 
   const showDay = (date: string) => {
@@ -287,6 +289,7 @@ export default function Home() {
                     blocked={!!blocked[host]}
                     settings={guard.settings}
                     isToday={selected === today}
+                    spentToday={history[today]?.[host] ?? 0}
                     average={siteAverage(history, host, now)}
                     attempts={guard.attempts[host] ?? 0}
                     now={now}

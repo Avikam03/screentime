@@ -402,7 +402,8 @@ async function handleMessage(message) {
   const before = await readGuard(now);
   const after = action(before, message, now);
   if (after !== before) await writeGuard(after);
-  await tick();
+  // The change is saved by now, so a failure here must not look like it wasn't.
+  await tick().catch((error) => console.warn('ScreenTime:', error));
   const { [ATTEMPTS]: attempts } = await local.get(ATTEMPTS);
   return {
     ...after,

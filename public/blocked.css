@@ -53,6 +53,14 @@ button {
   cursor: pointer;
 }
 
+#error {
+  color: var(--danger-text);
+}
+
+#error:empty {
+  display: none;
+}
+
 .primary {
   margin-top: 22px;
   background: var(--accent);

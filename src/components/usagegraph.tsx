@@ -13,7 +13,7 @@ const HEIGHT = 104;
 /** A round top value so the axis reads 30m, 2h, 6h rather than 5.6h. */
 function niceMax(seconds: number) {
   const steps = [10, 20, 30, 60, 120, 240, 360, 480, 720, 960, 1440].map((m) => m * 60);
-  return steps.find((step) => step >= seconds) ?? Math.ceil(seconds / 3600) * 3600;
+  return steps.find((step) => step >= seconds) ?? Math.ceil(seconds / 7200) * 7200;
 }
 
 export default function UsageGraph({ dates, totals, today, selected, onSelect }: Props) {
