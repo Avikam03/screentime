@@ -18,6 +18,7 @@ Dates are from the Chrome Web Store "successfully published" emails (UTC).
 | 1.0.13 | 2026-02-25 | First submission rejected 2026-01-17: "Screen time in Popup" didn't work |
 | 1.1.0 | 2026-12-23 | Tracking rebuilt, blocked page, waits and locks, past weeks, export |
 | 1.2.0 | not yet | Quick visits with difficulty levels, daily limits, attempt counts, averages, month view, pause, first screen |
+| 1.3.0 | not yet | One menu per website, 2 minute visits, Lock in, interactive tour |
 
 ## Reasons
 
@@ -29,7 +30,7 @@ Responses by the version that was live that day. A response can have more than o
 | `time-limit` wanted one per site | 14 | 1 | 5 | 20 | Daily limits in 1.2.0 |
 | `not-working` no details | 6 | 12 | 1 | 19 | Mostly 1.0.12, see below |
 | `nothing-recorded` | 1 | 8 | 0 | 9 | Fixed in 1.0.13 |
-| `hard-to-use` | 3 | 2 | 2 | 7 | Welcome page and one menu per website after 1.2.1, see [research.md](research.md), to be confirmed |
+| `hard-to-use` | 3 | 2 | 2 | 7 | Tour and one menu per website in 1.3.0, see [research.md](research.md), to be confirmed |
 | `history-export` | 1 | 1 | 4 | 6 | Past weeks and export in 1.1.0, months in 1.2.0 |
 | `closes-tabs` | 1 | 1 | 1 | 3 | Blocked page in 1.1.0 |
 | `privacy` | 2 | 1 | 0 | 3 | Open |

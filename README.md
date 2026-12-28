@@ -19,6 +19,8 @@ That's it - a simple tool to help you browse more mindfully.
 
 <p align="center">
     <img src="./public/chromestore/screenshot-1.png" alt="Today's usage by website" width="650"/>
-    <img src="./public/chromestore/screenshot-2.png" alt="A month of usage" width="650"/>
-    <img src="./public/chromestore/screenshot-3.png" alt="A website that reached its daily limit" width="650"/>
+    <img src="./public/chromestore/screenshot-2.png" alt="Daily limits and a blocked website" width="650"/>
+    <img src="./public/chromestore/screenshot-3.png" alt="A website that reached its limit can still be opened for 2 minutes" width="650"/>
+    <img src="./public/chromestore/screenshot-4.png" alt="Locked in for an hour" width="650"/>
+    <img src="./public/chromestore/screenshot-5.png" alt="A month of usage" width="650"/>
 </p>

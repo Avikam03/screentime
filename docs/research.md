@@ -1,6 +1,6 @@
 # Making ScreenTime simple: research notes
 
-Written 2026-12-28, for the version after 1.2.1. What we read, what it means for us, and what we changed.
+Written 2026-12-28, for 1.3.0. What we read, what it means for us, and what we changed.
 
 ## The problem
 
@@ -84,7 +84,7 @@ If a feature can't be explained by these, it needs a very good reason to exist.
 
 ## What changed
 
-| 1.2.1 | Now |
+| 1.2.1 | 1.3.0 |
 |---|---|
 | Block switch, and a daily limit hidden behind the name | One menu per website: No limit, 2 hours … 10 minutes, Blocked |
 | 4 difficulties and 3 visit lengths | Gone. One setting: how long unblocking takes |
